@@ -1,5 +1,21 @@
 $ErrorActionPreference = "Stop"
 
+# BEGIN SHARED NODE TASK
+function Register-NodeKeepalive {
+    param([string]$Loader, [string]$NodeDaemon)
+    $TaskName = 'BuckyOSNodeDaemonKeepAlive'
+    $LoaderArguments = '//B //NoLogo "{0}" "{1}"' -f $Loader, $NodeDaemon
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $logon = if ($identity.IsSystem) { 'ServiceAccount' } else { 'Interactive' }
+    $principal = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType $logon
+    $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument $LoaderArguments
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval ([TimeSpan]::FromMinutes(1))
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
+    return 'wscript.exe ' + $LoaderArguments
+}
+# END SHARED NODE TASK
+
 $HookDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ScriptsDir = Split-Path -Parent $HookDir
 $Root = Split-Path -Parent $ScriptsDir
@@ -7,14 +23,10 @@ $Root = Split-Path -Parent $ScriptsDir
 $TaskName = "BuckyOSNodeDaemonKeepAlive"
 $Loader = Join-Path $ScriptsDir "node_daemon_loader.vbs"
 $NodeDaemon = Join-Path $Root "bin\node-daemon\node_daemon.exe"
-$RunCommand = 'wscript.exe //B //NoLogo "{0}" "{1}"' -f $Loader, $NodeDaemon
 
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 try {
-    & schtasks.exe /Create /TN $TaskName /SC MINUTE /MO 1 /F /TR $RunCommand
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot register node keepalive task' }
-    & schtasks.exe /Run /TN $TaskName
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot start node keepalive task' }
+    $RunCommand = Register-NodeKeepalive $Loader $NodeDaemon
     for ($i = 0; $i -lt 30; $i++) {
         if (Get-CimInstance Win32_Process -Filter "Name='node_daemon.exe'" | Where-Object { $_.ExecutablePath -eq $NodeDaemon }) {
             if (-not (Test-Path -LiteralPath $RunKey)) { New-Item -Path $RunKey | Out-Null }

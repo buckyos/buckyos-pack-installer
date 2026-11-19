@@ -1,5 +1,11 @@
-param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Build, [switch]$Silent)
+param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Build, [switch]$Silent, [string]$InstallerLog)
 $ErrorActionPreference = 'Stop'
+function Write-UpdateDiagnostic([string]$Message) {
+    [Console]::Error.WriteLine($Message)
+    if ($InstallerLog) {
+        [IO.File]::AppendAllText($InstallerLog, $Message + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    }
+}
 # BEGIN SHARED NODE STARTUP GUARD
 function Get-NodeStartupState {
     $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -85,7 +91,7 @@ try {
         $report = Get-Content -LiteralPath $result -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($report.target_build -cne $Build) { throw 'Updater target build mismatch' }
         if ($code -eq 0 -and $report.status -ceq 'success') { return 'success' }
-        [Console]::Error.WriteLine(($report | ConvertTo-Json -Depth 10))
+        Write-UpdateDiagnostic ($report | ConvertTo-Json -Depth 10 -Compress)
         if ($report.status -cnotin "migration_failed","unsupported_schema") { return "incomplete" }
         if ($report.recovery -cin "unchanged","rolled_back") { return [string]$report.recovery }
         return "incomplete"
@@ -177,6 +183,6 @@ try {
         throw "Node migration failed ($recovery)"
     }
 } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    Write-UpdateDiagnostic $_.Exception.Message
     exit 50
 }

@@ -236,6 +236,8 @@ class WindowsPackagerTests(unittest.TestCase):
             self.assertNotIn('Please re-run setup.', script)
             self.assertIn("File /oname=node_updater.exe", script)
             self.assertIn('offline_update.ps1" -Root', script)
+            self.assertIn("kernel32::GetFullPathNameW", script)
+            self.assertIn('-InstallerLog "$InstallerLogPath"', script)
             self.assertLess(script.index('offline_update.ps1" -Root'), script.index('File /r '))
             helper = (winpkg.WIN_PKG_PROJECT_DIR / "scripts/offline_update.ps1").read_text()
             self.assertLess(helper.index("Invoke-Updater 'preflight'"), helper.index("Suspend-NodeStartup $startup"))
@@ -297,8 +299,9 @@ class WindowsPackagerTests(unittest.TestCase):
             text = hook.read_text(encoding="utf-8")
 
             self.assertNotIn("schtasks.exe /Delete", text)
-            self.assertIn("schtasks.exe /Create", text)
-            self.assertIn("/F /TR $RunCommand", text)
+            self.assertIn("Register-ScheduledTask -TaskName $TaskName", text)
+            self.assertIn("New-ScheduledTaskAction -Execute 'wscript.exe' -Argument $LoaderArguments", text)
+            self.assertIn("'ServiceAccount' } else { 'Interactive'", text)
 
     def test_node_daemon_loader_vbs_no_longer_wraps_powershell(self) -> None:
         loader = Path(winpkg.__file__).resolve().parent / "win_pkg" / "scripts" / "node_daemon_loader.vbs"

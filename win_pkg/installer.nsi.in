@@ -328,6 +328,7 @@ SectionEnd
     IfSilent silent_hook_failed_@@LABEL@@ interactive_hook_failed_@@LABEL@@
 silent_hook_failed_@@LABEL@@:
     FileOpen $1 "$InstallerLogPath" a
+    FileSeek $1 0 END
     FileWrite $1 "@@KEY@@ @@STEP@@ hook failed with exit code $0.$\r$\n"
     FileClose $1
     SetErrorLevel @@ERROR_CODE@@
@@ -352,8 +353,16 @@ dep_check_@@LABEL@@_done:
   SetOutPath "$PLUGINSDIR"
   File /oname=node_updater.exe "@@PAYLOAD_PATH@@\bin\node-updater\node_updater.exe"
   File /oname=offline_update.ps1 "@@SCRIPTS_PATH@@\offline_update.ps1"
-  GetFullPathName $0 "@@INSTALL_VAR@@\.buckyos-root"
-  ${GetParent} "$0" @@INSTALL_VAR@@
+  ; Normalize even before the destination exists. NSIS GetFullPathName requires
+  ; the final item to exist, and a fresh install has no sentinel file.
+  StrCpy $0 "@@INSTALL_VAR@@\.buckyos-root"
+  System::Call 'kernel32::GetFullPathNameW(w r0,i ${NSIS_MAX_STRLEN},w .r1,p 0)i.r2'
+  ${If} $2 == 0
+  ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
+    SetErrorLevel 50
+    Abort
+  ${EndIf}
+  ${GetParent} "$1" @@INSTALL_VAR@@
   ${GetParent} "@@INSTALL_VAR@@" $0
   CreateDirectory "$0"
   StrCpy $0 "@@INSTALL_VAR@@.online-install.lock"
@@ -374,10 +383,11 @@ dep_check_@@LABEL@@_done:
   StrCpy $3 ""
   IfSilent 0 +2
     StrCpy $3 "-Silent"
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\offline_update.ps1" -Root "@@INSTALL_VAR@@" -Build "${PRODUCT_VERSION}" $3'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\offline_update.ps1" -Root "@@INSTALL_VAR@@" -Build "${PRODUCT_VERSION}" -InstallerLog "$InstallerLogPath" $3'
   Pop $0
   ${If} $0 != 0
     FileOpen $1 "$InstallerLogPath" a
+    FileSeek $1 0 END
     FileWrite $1 "Node Updater failed with exit code $0. Reinstall the same build to resume.$\r$\n"
     FileClose $1
     IfSilent +2 0
@@ -392,6 +402,7 @@ port_check_@@LABEL@@:
     IfSilent silent_port_busy interactive_port_busy
 silent_port_busy:
     FileOpen $0 "$InstallerLogPath" a
+    FileSeek $0 0 END
     FileWrite $0 "Required port $PortCheckPort is busy.$\r$\n"
     FileClose $0
     SetErrorLevel 40
@@ -440,6 +451,7 @@ interactive_port_busy:
       IfSilent silent_vcredist_failed_@@LABEL@@ interactive_vcredist_failed_@@LABEL@@
 silent_vcredist_failed_@@LABEL@@:
       FileOpen $0 "$InstallerLogPath" a
+      FileSeek $0 0 END
       FileWrite $0 "Visual C++ 2015-2022 x64 runtime installation failed with return code $VCRedistInstallCode.$\r$\n"
       FileClose $0
       SetErrorLevel 30
@@ -453,6 +465,7 @@ interactive_vcredist_failed_@@LABEL@@:
     IfSilent silent_vcredist_missing interactive_vcredist_missing
 silent_vcredist_missing:
     FileOpen $0 "$InstallerLogPath" a
+    FileSeek $0 0 END
     FileWrite $0 "Visual C++ 2015-2022 x64 runtime is missing.$\r$\n"
     FileClose $0
     SetErrorLevel 30
