@@ -90,6 +90,7 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
     owner="$(desktop_user || true)"
   fi
   launch_was_active=0
+  launch_was_disabled=0
   system_was_active=0
   agent_was_active=0
   if launchctl print system/buckyos.service >/dev/null 2>&1; then system_was_active=1; fi
@@ -106,6 +107,9 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
   if [[ -n "$owner" ]]; then
     domain="gui/$(id -u "$owner")"
     job="$domain/com.buckyos.runtime"
+    # launchctl persists disable overrides across logout and reboot.
+    overrides="$(launchctl print-disabled "$domain")" || exit 1
+    if /usr/bin/grep -Eq '"com\.buckyos\.runtime"[[:space:]]*=>[[:space:]]*(disabled|true)' <<< "$overrides"; then launch_was_disabled=1; fi
     if launchctl print "$job" >/dev/null 2>&1; then launch_was_active=1; fi
     launchctl disable "$job"
     if [[ "$launch_was_active" == 1 ]]; then run_with_timeout 30 launchctl bootout "$job"; fi
@@ -120,7 +124,11 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
     run_with_timeout 30 launchctl bootout system/buckyos.service
   fi
   BUCKYOS_ROOT="$BUCKYOS_ROOT" run_with_timeout 90 /bin/sh "$STOP_SCRIPT"
-  if [[ -n "$owner" ]] && launchctl print "$job" >/dev/null 2>&1; then print -u2 "Still running: $job"; exit 1; fi
+  if launchctl print system/buckyos.service >/dev/null 2>&1 ||
+     { [[ -n "$owner" ]] && { launchctl print "$job" >/dev/null 2>&1 || launchctl print "$domain/buckyos.service" >/dev/null 2>&1; }; }; then
+    print -u2 "A BuckyOS launchd job is still loaded"
+    exit 1
+  fi
   processes="$(ps -axo comm=)" || exit 1
   while IFS= read -r exe; do
     if [[ "$exe" == "$BUCKYOS_ROOT/"* || "$exe" == "${BUCKYOS_ROOT:A}/"* ]]; then print -u2 "Still running: $exe"; exit 1; fi
@@ -143,7 +151,7 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
         launchctl enable "$domain/buckyos.service"
         launchctl bootstrap "$domain" "$AGENT_PLIST"
       fi
-      if [[ -n "$owner" ]]; then launchctl enable "$job"; fi
+      if [[ -n "$owner" && "$launch_was_disabled" == 0 ]]; then launchctl enable "$job"; fi
       if [[ "$launch_was_active" == 1 ]]; then "$OLD_RUNTIME" service start --root "$BUCKYOS_ROOT"; fi
       rm -f "$PENDING"
     fi

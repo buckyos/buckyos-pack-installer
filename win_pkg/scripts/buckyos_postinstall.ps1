@@ -17,7 +17,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot start node keepalive task' }
     for ($i = 0; $i -lt 30; $i++) {
         if (Get-CimInstance Win32_Process -Filter "Name='node_daemon.exe'" | Where-Object { $_.ExecutablePath -eq $NodeDaemon }) {
-            New-Item -Path $RunKey -Force | Out-Null
+            if (-not (Test-Path -LiteralPath $RunKey)) { New-Item -Path $RunKey | Out-Null }
             Set-ItemProperty -Path $RunKey -Name "BuckyOSDaemon" -Value $RunCommand
             exit 0
         }
@@ -30,7 +30,12 @@ try {
         Disable-ScheduledTask -TaskName $TaskName | Out-Null
         Stop-ScheduledTask -TaskName $TaskName
     }
-    Remove-ItemProperty -Path $RunKey -Name BuckyOSDaemon -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $RunKey -ErrorAction Stop) {
+        $key = Get-Item -LiteralPath $RunKey -ErrorAction Stop
+        if ($key.GetValueNames() -contains 'BuckyOSDaemon') {
+            Remove-ItemProperty -LiteralPath $RunKey -Name BuckyOSDaemon -ErrorAction Stop
+        }
+    }
     Get-CimInstance Win32_Process | Where-Object {
         $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase)
     } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
