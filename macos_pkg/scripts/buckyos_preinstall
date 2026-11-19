@@ -13,43 +13,16 @@ run_with_timeout() {
   /usr/bin/perl -e '$t=shift; alarm $t; exec @ARGV' "$seconds" "$@"
 }
 
-stop_buckyos_containers() {
-  echo "[buckyos] preinstall: stopping BuckyOS docker containers (best effort)"
-  local raw_container_ids
-  local container_ids
-  raw_container_ids="$(desktop_as_user docker ps -aq --filter "label=buckyos.app_instance_id" 2>/dev/null || true)"
-  if [ -z "$raw_container_ids" ]; then
-    echo "[buckyos] preinstall: no BuckyOS docker containers found"
-    return
-  fi
-  container_ids=("${(@f)raw_container_ids}")
-
-  desktop_as_user docker rm -f "${container_ids[@]}" >/dev/null 2>&1 || {
-    echo "[buckyos] preinstall: failed to remove BuckyOS docker containers" >&2
-  }
-}
-
-run_existing_stop_script() {
-  echo "[buckyos] preinstall: running existing stop script (best effort)"
-  if [ -f "$BUCKYOS_ROOT/bin/stop_osx.sh" ]; then
-    run_with_timeout 30 /bin/sh "$BUCKYOS_ROOT/bin/stop_osx.sh" >/dev/null 2>&1 || {
-      echo "[buckyos] preinstall: existing stop_osx.sh failed" >&2
-    }
-    return
-  fi
-
-  if [ -f "$BUCKYOS_ROOT/bin/stop.py" ] && command -v python3 >/dev/null 2>&1; then
-    run_with_timeout 30 python3 "$BUCKYOS_ROOT/bin/stop.py" >/dev/null 2>&1 || {
-      echo "[buckyos] preinstall: existing stop.py failed" >&2
-    }
-    return
-  fi
-
-  if [ "${PRODUCT_RUNS_CONTAINERS:-1}" = "1" ]; then
-    stop_buckyos_containers
-  fi
-}
-
+if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 && "${BUCKYOS_PKG_LOCKED:-0}" != 1 ]]; then
+  exec /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
+    my $path = shift;
+    $^F = 1024;
+    sysopen my $f,$path,O_CREAT|O_NOFOLLOW|O_RDWR,0600 or die $!;
+    flock $f,LOCK_EX|LOCK_NB or die "Another installer is active\n";
+    $ENV{BUCKYOS_PKG_LOCKED}=1;
+    exec @ARGV or die $!;
+  ' "$BUCKYOS_ROOT.online-install.lock" /bin/zsh "$0" "$@"
+fi
 SCRIPT_DIR="${0:A:h}"
 if [[ -f "$SCRIPT_DIR/desktop_mode.zsh" ]]; then source "$SCRIPT_DIR/desktop_mode.zsh"; else source "$SCRIPT_DIR/MODE.zsh"; fi
 if [[ -n "${BUCKYOS_SELECTED_EDITION:-}" ]]; then
@@ -61,30 +34,83 @@ else
 fi
 case "$SELECTED_EDITION" in full) PRODUCT_RUNS_CONTAINERS=1 ;; lite) PRODUCT_RUNS_CONTAINERS=0 ;; *) exit 1 ;; esac
 
-echo "[buckyos] preinstall: stopping service (best effort)"
-# A Runtime installed for a desktop user stops through its own control path.
-OLD_RUNTIME="$BUCKYOS_ROOT/bin/node-daemon/BuckyOS Runtime.app/Contents/MacOS/node_daemon"
-if [ -x "$OLD_RUNTIME" ]; then
-  run_with_timeout 60 "$OLD_RUNTIME" service stop --root "$BUCKYOS_ROOT" >/dev/null 2>&1 || {
-    echo "[buckyos] preinstall: stopping the installed BuckyOS Runtime failed" >&2
-  }
-fi
-# Don't use kickstart here: it may start (or wait for) the job and block in installer context.
-launchctl disable "system/buckyos.service" >/dev/null 2>&1 || true
-run_with_timeout 10 launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
-rm -f "$DAEMON_PLIST" >/dev/null 2>&1 || true
+UPDATER="${BUCKYOS_NODE_UPDATER:-$SCRIPT_DIR/node_updater}"
+STOP_SCRIPT="${BUCKYOS_STOP_SCRIPT:-$SCRIPT_DIR/stop_osx.sh}"
+TARGET_BUILD="${BUCKYOS_TARGET_BUILD:-$(cat "$SCRIPT_DIR/target-build")}"
+MODE=interactive
+[[ "${BUCKYOS_INSTALL_SILENT:-0}" == 1 ]] && MODE=silent
+[[ -x "$UPDATER" && "$("$UPDATER" --version)" == "$TARGET_BUILD" ]] || { print -u2 'Incorrect target updater'; exit 1; }
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+PENDING="$BUCKYOS_ROOT.offline-pending"
+RESUMING="${BUCKYOS_RESUMING:-0}"
 
-CONSOLE_USER="$(/usr/bin/stat -f%Su /dev/console 2>/dev/null || true)"
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
-  CONSOLE_UID="$(/usr/bin/id -u "$CONSOLE_USER" 2>/dev/null || true)"
-  if [ -n "$CONSOLE_UID" ]; then
-    run_with_timeout 10 launchctl bootout "gui/$CONSOLE_UID" "$AGENT_PLIST" >/dev/null 2>&1 || true
+run_updater() {
+  "$UPDATER" "$1" --root "$BUCKYOS_ROOT" --target-build "$TARGET_BUILD" --mode "$MODE" \
+    --profile "$SELECTED_EDITION" --security-root "${BUCKYOS_SECURITY_ROOT:-$BUCKYOS_ROOT/security}" --result "$work/$1.json" || return 1
+  [[ -s "$work/$1.json" ]] || return 1
+  /usr/bin/perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); exit 1 unless $d->{status} eq "success" && $d->{target_build} eq $ENV{BUCKYOS_EXPECTED_BUILD}' "$work/$1.json"
+}
+export BUCKYOS_EXPECTED_BUILD="$TARGET_BUILD"
+if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" == 1 ]]; then
+  PENDING="$BUCKYOS_ROOT.online-pending.json"
+else
+  [[ ! -e "$BUCKYOS_ROOT.online-pending.json" ]] || { print -u2 'Complete the pending online install'; exit 1; }
+  if [[ -e "$PENDING" ]]; then
+    [[ "$(cat "$PENDING")" == "$TARGET_BUILD" ]] || { print -u2 "Reinstall the pending build $(cat "$PENDING")"; exit 1; }
+    RESUMING=1
+  else
+    [[ ! -d "$BUCKYOS_ROOT" || -z "$(ls -A "$BUCKYOS_ROOT")" ]] || run_updater preflight
+    /usr/bin/perl -MFcntl=:DEFAULT -MIO::Handle -e 'sysopen my $f,$ARGV[0],O_CREAT|O_EXCL|O_WRONLY,0600 or die $!; print $f "$ARGV[1]\n"; $f->flush && $f->sync or die $!' "$PENDING" "$TARGET_BUILD"
   fi
 fi
-rm -f "$AGENT_PLIST" >/dev/null 2>&1 || true
 
-run_existing_stop_script
+if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" ) ]]; then
+  OLD_RUNTIME="$BUCKYOS_ROOT/bin/node-daemon/BuckyOS Runtime.app/Contents/MacOS/node_daemon"
+  owner=""
+  if [[ -f "$BUCKYOS_ROOT/etc/desktop_runtime.json" ]]; then
+    owner="$(/usr/bin/plutil -extract user raw -o - "$BUCKYOS_ROOT/etc/desktop_runtime.json")"
+  else
+    owner="$(desktop_user || true)"
+  fi
+  launch_was_active=0
+  if [[ -n "$owner" ]]; then
+    domain="gui/$(id -u "$owner")"
+    job="$domain/com.buckyos.runtime"
+    if launchctl print "$job" >/dev/null 2>&1; then launch_was_active=1; fi
+    launchctl disable "$job"
+    if [[ "$launch_was_active" == 1 ]]; then run_with_timeout 30 launchctl bootout "$job"; fi
+    if launchctl print "$domain/buckyos.service" >/dev/null 2>&1; then
+      launchctl disable "$domain/buckyos.service"
+      run_with_timeout 30 launchctl bootout "$domain/buckyos.service"
+    fi
+  fi
+  if launchctl print system/buckyos.service >/dev/null 2>&1; then
+    launchctl disable system/buckyos.service
+    run_with_timeout 30 launchctl bootout system/buckyos.service
+  fi
+  BUCKYOS_ROOT="$BUCKYOS_ROOT" run_with_timeout 90 /bin/sh "$STOP_SCRIPT"
+  if [[ -n "$owner" ]] && launchctl print "$job" >/dev/null 2>&1; then print -u2 "Still running: $job"; exit 1; fi
+  processes="$(ps -axo comm=)" || exit 1
+  while IFS= read -r exe; do
+    if [[ "$exe" == "$BUCKYOS_ROOT/"* || "$exe" == "${BUCKYOS_ROOT:A}/"* ]]; then print -u2 "Still running: $exe"; exit 1; fi
+  done <<< "$processes"
+  if [[ "$SELECTED_EDITION" == full ]]; then
+    containers="$(desktop_as_user docker ps -q --filter label=buckyos.app_instance_id)" || exit 1
+    [[ -z "$containers" ]] || { print -u2 "Containers still running: $containers"; exit 1; }
+  fi
+  if ! run_updater migrate; then
+    if [[ "$RESUMING" == 0 && -s "$work/migrate.json" ]] && /usr/bin/perl -MJSON::PP -0777 -ne \
+      'my $d=decode_json($_); exit 1 unless $d->{target_build} eq $ENV{BUCKYOS_EXPECTED_BUILD} && ($d->{recovery}//"") =~ /\A(?:unchanged|rolled_back)\z/' "$work/migrate.json"; then
+      if [[ -n "$owner" ]]; then launchctl enable "$job"; fi
+      if [[ "$launch_was_active" == 1 ]]; then "$OLD_RUNTIME" service start --root "$BUCKYOS_ROOT"; fi
+      rm -f "$PENDING"
+    fi
+    exit 1
+  fi
+fi
 
+rm -f "$DAEMON_PLIST" "$AGENT_PLIST"
 echo "[buckyos] preinstall: remove module paths (keep data)"
 # BEGIN AUTO-GENERATED: modules
 rm -rf "$BUCKYOS_ROOT/bin/node-daemon"

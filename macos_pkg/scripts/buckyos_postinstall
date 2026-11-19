@@ -42,6 +42,7 @@ start_buckyos_runtime() {
     return 2
   fi
   echo "[buckyos] postinstall: binding ${REAL_BUCKYOS_ROOT} to ${user} and starting BuckyOS Runtime"
+  /bin/launchctl enable "gui/$(id -u "$user")/com.buckyos.runtime" || return 1
   run_with_timeout 60 "$RUNTIME_BIN" service register --root "$REAL_BUCKYOS_ROOT" --user "$user" || return 1
   run_with_timeout 60 "$RUNTIME_BIN" service start --root "$REAL_BUCKYOS_ROOT"
 }
@@ -177,34 +178,15 @@ if [ -d "$DEFAULTS_DIR" ]; then
   rm -rf "$DEFAULTS_DIR" || true
 fi
 
-START_CONFIG_SOURCE="$BUCKYOS_ROOT/etc/start_config.json"
-START_CONFIG_SECURITY_ROOT="${BUCKYOS_SECURITY_ROOT:-$BUCKYOS_ROOT/security}"
-START_CONFIG_TARGET="$START_CONFIG_SECURITY_ROOT/start_config.json"
-if [ -e "$START_CONFIG_SOURCE" ] || [ -L "$START_CONFIG_SOURCE" ]; then
-  if [ ! -f "$START_CONFIG_SOURCE" ] || [ -L "$START_CONFIG_SOURCE" ] || [ -L "$START_CONFIG_SECURITY_ROOT" ] || [ -L "$START_CONFIG_TARGET" ]; then
-    echo "Cannot move startup config: expected regular files and a non-linked security directory" >&2
-    exit 1
-  fi
-  mkdir -p "$START_CONFIG_SECURITY_ROOT"
-  if [ -e "$START_CONFIG_TARGET" ]; then
-    if [ ! -f "$START_CONFIG_TARGET" ] || ! cmp -s "$START_CONFIG_SOURCE" "$START_CONFIG_TARGET"; then
-      echo "Startup config conflict: $START_CONFIG_SOURCE and $START_CONFIG_TARGET differ; resolve them before reinstalling" >&2
-      exit 1
-    fi
-    chmod 600 "$START_CONFIG_TARGET"
-    rm "$START_CONFIG_SOURCE"
-  else
-    chmod 600 "$START_CONFIG_SOURCE"
-    mv "$START_CONFIG_SOURCE" "$START_CONFIG_TARGET"
-  fi
-  echo "Startup config moved to $START_CONFIG_TARGET"
-fi
-
 set +e
 start_buckyos_runtime
 started=$?
 set -e
 if [ "$started" -eq 2 ]; then
+  if [[ -e "$BUCKYOS_ROOT.offline-pending" || -e "$BUCKYOS_ROOT.online-pending.json" ]]; then
+    print -u2 "Log in to the desktop and rerun this same package to finish startup."
+    exit 1
+  fi
   exit 0
 fi
 if [ "$started" -ne 0 ] || ! wait_for_node_daemon; then
@@ -213,5 +195,7 @@ if [ "$started" -ne 0 ] || ! wait_for_node_daemon; then
   find "${REAL_BUCKYOS_ROOT}/logs/node_daemon" -maxdepth 1 -type f -print >&2 || true
   exit 1
 fi
+
+if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 ]]; then rm -f "$BUCKYOS_ROOT.offline-pending"; fi
 
 echo "BuckyOS install success, open http://127.0.0.1:3182/index.html to start, ENJOY!"

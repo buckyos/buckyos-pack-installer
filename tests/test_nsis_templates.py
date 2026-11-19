@@ -104,7 +104,7 @@ class NSISTemplateTests(unittest.TestCase):
             self.assertEqual("MUI_PAGE_LICENSE" in script, attachments)
             self.assertEqual("Function InstallBundledVCRedist" in script, attachments)
             self.assertEqual("Function LaunchInstalledApplication" in script, not service)
-            self.assertEqual("Call StopExistingBuckyOS" in script, service)
+            self.assertEqual('offline_update.ps1" -Root' in script, service)
             self.assertEqual("Call InstallBundledVCRedist" in script, service and attachments)
             self.assertEqual("silent_vcredist_missing:" in script, service and not attachments)
 

@@ -414,9 +414,11 @@ def _shell_hook_lines(component_keys: List[str], step: str, *, layout: AppLayout
 
 def _render_deb_maintainer_script(*, step: str, component_keys: List[str], layout: AppLayout) -> str:
     block_name = f"component_{step}_hooks"
+    actions = "install|upgrade" if step == "preinstall" else "configure"
     lines = [
         "#!/bin/bash",
         "set -e",
+        f'case "$1" in {actions}) ;; *) exit 0 ;; esac',
         f"# BEGIN AUTO-GENERATED: {block_name}",
         *_shell_hook_lines(component_keys, step, layout=layout),
         f"# END AUTO-GENERATED: {block_name}",
@@ -432,6 +434,7 @@ def materialize_deb_control_dir(
     architecture: str,
     manifest_path: Path | None = None,
     runs_containers: bool = True,
+    source_rootfs: Path | None = None,
 ) -> None:
     """
     Render DEBIAN/control, preinst and postinst from deb_pkg sources.
@@ -449,7 +452,10 @@ def materialize_deb_control_dir(
         encoding="utf-8",
     )
     (debian_dir / "preinst").write_text(
-        _render_deb_maintainer_script(step="preinstall", component_keys=component_keys, layout=layout),
+        common.linux_node_update_hook(
+            _render_deb_maintainer_script(step="preinstall", component_keys=component_keys, layout=layout),
+            source_rootfs or layout.source_rootfs, version, "full" if runs_containers else "lite",
+        ),
         encoding="utf-8",
     )
     (debian_dir / "postinst").write_text(
@@ -527,6 +533,7 @@ def build_deb(
             architecture=deb_arch,
             manifest_path=manifest_path,
             runs_containers=bool(product.get("capabilities", {}).get("container", False)),
+            source_rootfs=src_root,
         )
 
     if dry_run:
@@ -534,6 +541,7 @@ def build_deb(
     else:
         payload_root.mkdir(parents=True, exist_ok=True)
         _stage_buckyos_app_root(src_root=src_root, dst_root=payload_root, layout=layout)
+        common.stage_updater_record(payload_root, "linux", deb_arch, version)
         deb_dir.chmod(0o755)
         (deb_dir / "opt").chmod(0o755)
         _normalize_tree_modes(payload_root)
@@ -823,10 +831,15 @@ def verify_pkg(
                 else:
                     postinst_text = postinst.read_text(encoding="utf-8", errors="ignore")
 
+                binary = extract_dir / "opt/buckyos/bin/node-updater/node_updater"
+                if binary.is_file():
+                    common.verify_embedded_updater(preinst_text, common._sha256_file(binary), failures)
+                else:
+                    failures.append("missing node_updater in payload")
                 required_preinst_snippets = [
                     "# BEGIN AUTO-GENERATED: component_preinstall_hooks",
-                    'rm -rf "$BUCKYOS_ROOT/bin/"',
-                    "systemctl stop buckyos.service >/dev/null 2>&1 || true",
+                    "BUCKYOS_UPDATER_GZIP",
+                    'run_updater("migrate")',
                     "# BEGIN AUTO-GENERATED: modules",
                 ]
                 for snippet in required_preinst_snippets:
@@ -844,7 +857,7 @@ def verify_pkg(
                     "# BEGIN AUTO-GENERATED: data_paths",
                     "# BEGIN AUTO-GENERATED: component_postinstall_hooks",
                     "ExecStart=/opt/buckyos/bin/node-daemon/node_daemon --enable_active",
-                    "systemctl stop buckyos.service >/dev/null 2>&1 || true",
+                    'rm -f "$BUCKYOS_ROOT.offline-hold"',
                     "systemctl daemon-reload",
                     "systemctl enable buckyos.service",
                     "systemctl start buckyos.service",

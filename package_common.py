@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
 import hashlib
 import json
+import shlex
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -382,3 +386,60 @@ def verify_paios_images(extract_root: Path, raw_arch: str, failures: list[str], 
             failures.append(f"paios image tarball {file_name} does not match {PAIOS_IMAGES_MANIFEST}")
         else:
             print(f"[verify] paios image {name} {arch}: {file_name} ({size / (1024 * 1024):.1f} MB) OK")
+
+
+def linux_node_update_hook(script: str, rootfs: Path, version: str, edition: str) -> str:
+    marker = "# NODE_UPDATE_PREINSTALL"
+    if marker not in script:
+        return script
+    updater = (rootfs / "bin/node-updater/node_updater").read_bytes()
+    if not updater:
+        raise ValueError("empty node_updater in payload")
+    body = Path(__file__).with_name("deb_pkg").joinpath("node_update.py").read_text()
+    archive = base64.encodebytes(gzip.compress(updater, mtime=0)).decode("ascii").rstrip()
+    digest = hashlib.sha256(updater).hexdigest()
+    lines = [
+        'work=$(mktemp -d) || exit 1',
+        "trap 'rm -rf \"$work\"' EXIT",
+        'base64 -d > "$work/updater.gz" <<\'BUCKYOS_UPDATER_GZIP\'',
+        archive,
+        "BUCKYOS_UPDATER_GZIP",
+        'gzip -dc "$work/updater.gz" > "$work/node_updater"',
+        f'echo "{digest}  $work/node_updater" | sha256sum -c -',
+        'chmod 700 "$work/node_updater"',
+        'cat > "$work/prepare.py" <<\'BUCKYOS_NODE_PREPARE\'',
+        body.rstrip(),
+        "BUCKYOS_NODE_PREPARE",
+        f'python3 "$work/prepare.py" "$BUCKYOS_ROOT" {shlex.quote(version)} {shlex.quote(edition)}',
+    ]
+    return script.replace(marker, "\n".join(lines))
+
+
+def stage_updater_record(root: Path, platform: str, arch: str, version: str) -> None:
+    directory = root / "bin/node-updater"
+    binary = directory / ("node_updater.exe" if platform == "windows" else "node_updater")
+    record = directory / "release.json"
+    digest = _sha256_file(binary)
+    if record.exists():
+        identity = json_load_file(record)
+        if identity.get("sha256") != digest:
+            raise ValueError(f"node_updater checksum mismatch in {record}")
+    else:
+        identity = json.loads(subprocess.check_output([str(binary.resolve()), "--identity"], timeout=30))
+        identity["sha256"] = digest
+    if identity.get("target_build") != version or identity.get("platform") != f"{canonical_arch(arch)}-{platform}":
+        raise ValueError(f"node_updater build or platform differs from {version}/{arch}-{platform}")
+    if not isinstance(identity.get("schemas"), dict) or not identity["schemas"]:
+        raise ValueError("node_updater has no linked reader schemas")
+    if not record.exists():
+        record.write_text(json.dumps(identity, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def verify_embedded_updater(script: str, expected_digest: str, failures: list[str]) -> None:
+    try:
+        encoded = script.split("<<'BUCKYOS_UPDATER_GZIP'\n", 1)[1].split("\nBUCKYOS_UPDATER_GZIP\n", 1)[0]
+        digest = hashlib.sha256(gzip.decompress(base64.b64decode(encoded))).hexdigest()
+        if digest != expected_digest:
+            raise ValueError("different binary in preinstall and payload")
+    except (IndexError, ValueError, OSError, EOFError) as exc:
+        failures.append(f"cannot verify embedded node_updater: {exc}")

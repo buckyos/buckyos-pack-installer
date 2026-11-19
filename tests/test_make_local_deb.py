@@ -11,6 +11,9 @@ import make_local_deb as debpkg  # noqa: E402
 
 class DebianPackagerTests(unittest.TestCase):
     def _write_project(self, path: Path) -> None:
+        updater = path.parent / "rootfs/bin/node-updater/node_updater"
+        updater.parent.mkdir(parents=True)
+        updater.write_bytes(b"target updater fixture")
         path.write_text(
             """
 name: buckyos

@@ -7,6 +7,9 @@ License: Proprietary
 URL: https://buckyos.org
 AutoReqProv: no
 
+Requires(pre): python3
+Requires(pre): gzip
+Requires(pre): coreutils
 Requires: python3
 Requires: curl
 Requires: openssl

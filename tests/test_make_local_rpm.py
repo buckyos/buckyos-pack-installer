@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,14 @@ import make_local_rpm as rpm
 
 
 class MakeLocalRpmTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.payload = Path(temp.name) / "payload"
+        updater = self.payload / "opt/buckyos/bin/node-updater/node_updater"
+        updater.parent.mkdir(parents=True)
+        updater.write_bytes(b"target updater fixture")
+
     def test_rpm_arch_and_version_release(self) -> None:
         self.assertEqual(rpm._rpm_arch("amd64"), "x86_64")
         self.assertEqual(rpm._rpm_arch("arm64"), "aarch64")
@@ -29,7 +38,7 @@ class MakeLocalRpmTests(unittest.TestCase):
         spec = rpm._render_spec(
             rpm_version="0.6.0",
             rpm_release="build260529",
-            payload_tree=Path("/tmp/buckyos-payload"),
+            payload_tree=self.payload,
             layout=layout,
             component_keys=["buckyos"],
         )
@@ -42,7 +51,8 @@ class MakeLocalRpmTests(unittest.TestCase):
         self.assertIn("BEGIN COMPONENT HOOK: buckyos_postinstall", spec)
         self.assertIn("# BEGIN AUTO-GENERATED: modules", spec)
         self.assertIn("# BEGIN AUTO-GENERATED: data_paths", spec)
-        self.assertIn('rm -rf "$BUCKYOS_ROOT/bin/"', spec)
+        self.assertNotIn('rm -rf "$BUCKYOS_ROOT/bin/"', spec)
+        self.assertLess(spec.index('BUCKYOS_UPDATER_GZIP'), spec.index('rm -rf "$BUCKYOS_ROOT/bin/node-daemon"'))
         self.assertIn('rm -rf "$BUCKYOS_ROOT/bin/node-daemon"', spec)
         self.assertIn('cp -p "$DEFAULTS_DIR/etc/node_gateway.json" "$BUCKYOS_ROOT/etc/node_gateway.json"', spec)
         self.assertIn('cp -a "$DEFAULTS_DIR/data/." "$BUCKYOS_ROOT/data/"', spec)
@@ -53,7 +63,7 @@ class MakeLocalRpmTests(unittest.TestCase):
         self.assertIn("%global _build_id_links none", spec)
         files_section = spec.split("%files", 1)[1]
         self.assertNotIn("/etc/systemd/system/buckyos.service", files_section)
-        self.assertIn('cp -a /tmp/buckyos-payload/. "%{buildroot}/"', spec)
+        self.assertIn(f'cp -a {self.payload}/. "%{{buildroot}}/"', spec)
 
     def test_a_product_without_containers_does_not_require_docker(self) -> None:
         layout = rpm.AppLayout(
@@ -68,13 +78,13 @@ class MakeLocalRpmTests(unittest.TestCase):
         spec = rpm._render_spec(
             rpm_version="0.7.0",
             rpm_release="build261026",
-            payload_tree=Path("/tmp/buckyos-payload"),
+            payload_tree=self.payload,
             layout=layout,
             component_keys=["buckyos"],
             runs_containers=False,
         )
         self.assertIn("Requires: psmisc", spec)
-        self.assertNotIn("docker", spec)
+        self.assertNotIn("Requires: (moby-engine or docker-ce or docker-engine)", spec)
 
     def test_linux_hooks_are_discovered_from_rpm_pkg(self) -> None:
         hook = rpm._discover_linux_hook("buckyos", "preinstall")

@@ -129,37 +129,12 @@ Function IsVCRedistInstalled
 FunctionEnd
 
 @@VCREDIST_FUNCTIONS@@
-Function ExtractBundledStopScript
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-@@BUNDLED_STOP_SCRIPT@@
-FunctionEnd
-
 Function FindExistingBuckyOSRoot
   StrCpy $ExistingBuckyRoot ""
   ReadRegStr $ExistingBuckyRoot HKCU "Environment" "BUCKYOS_ROOT"
   ${If} $ExistingBuckyRoot == ""
     ReadRegStr $ExistingBuckyRoot HKCU "Software\BuckyOS" "InstallDir"
   ${EndIf}
-FunctionEnd
-
-Function StopExistingBuckyOS
-  Call FindExistingBuckyOSRoot
-  nsExec::Exec 'cmd /c "schtasks /Query /TN BuckyOSNodeDaemonKeepAlive >nul 2>&1 && schtasks /Delete /TN BuckyOSNodeDaemonKeepAlive /F >nul 2>&1"'
-  Pop $0
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "BuckyOSDaemon"
-  Push $ExistingBuckyRoot
-  Call RunStopScript
-FunctionEnd
-
-Function RunStopScript
-  Exch $0
-  IfFileExists "$PLUGINSDIR\stop.ps1" stop_script_exists stop_script_missing
-stop_script_exists:
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop.ps1"'
-  Return
-stop_script_missing:
-  nsExec::ExecToLog 'taskkill /F /IM node_daemon.exe'
 FunctionEnd
 
 Function un.RunStopScript
@@ -341,6 +316,7 @@ Section@@SECTION_FLAG@@ "@@NAME@@" @@SECTION_ID@@
 @@BUNDLE_INSTALL@@
 @@SERVICE_INSTALL@@
 @@POST_HOOK@@
+@@COMPLETE_UPDATE@@
   WriteRegStr HKCU "Software\BuckyOS" "InstDir_@@KEY@@" "@@INSTALL_VAR@@"
 SectionEnd
 
@@ -372,8 +348,31 @@ dep_check_@@LABEL@@:
 dep_check_@@LABEL@@_done:
 
   ; Stop existing service and running processes before overwrite
-  Call ExtractBundledStopScript
-  Call StopExistingBuckyOS
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=node_updater.exe "@@PAYLOAD_PATH@@\bin\node-updater\node_updater.exe"
+  File /oname=offline_update.ps1 "@@SCRIPTS_PATH@@\offline_update.ps1"
+  StrCpy $0 "@@INSTALL_VAR@@.online-install.lock"
+  System::Call 'kernel32::CreateFileW(w r0,i 0xC0000000,i 0,p 0,i 4,i 0x00200000,p 0)p.r1'
+  ${If} $1 == -1
+    DetailPrint "Another installer is using @@INSTALL_VAR@@"
+    SetErrorLevel 50
+    Abort
+  ${EndIf}
+  StrCpy $3 ""
+  IfSilent 0 +2
+    StrCpy $3 "-Silent"
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\offline_update.ps1" -Root "@@INSTALL_VAR@@" -Build "${PRODUCT_VERSION}" $3'
+  Pop $0
+  ${If} $0 != 0
+    FileOpen $1 "$InstallerLogPath" a
+    FileWrite $1 "Node Updater failed with exit code $0. Reinstall the same build to resume.$\r$\n"
+    FileClose $1
+    IfSilent +2 0
+    MessageBox MB_OK|MB_ICONSTOP "Node update failed. See the installation log. Reinstall the same build to resume."
+    SetErrorLevel 50
+    Abort
+  ${EndIf}
   ; Check required ports only when installation actually starts
 port_check_@@LABEL@@:
   Call CheckRequiredPorts
@@ -483,7 +482,12 @@ open_vcredist_@@LABEL@@:
 @@SERVICE_PREREQUISITES@@
 @@PRE_HOOK@@
   SetOutPath "@@INSTALL_VAR@@"
+  ClearErrors
   File /r "@@PAYLOAD_PATH@@\*.*"
+  ${If} ${Errors}
+    SetErrorLevel 60
+    Abort
+  ${EndIf}
 ; @@template UNINSTALL_COMPONENTS@@
   ReadRegStr @@INSTALL_VAR@@ HKCU "Software\BuckyOS" "InstDir_@@KEY@@"
   ${If} @@INSTALL_VAR@@ != ""

@@ -563,12 +563,21 @@ def _render_spec(
     layout: AppLayout,
     component_keys: List[str],
     runs_containers: bool = True,
+    version: str | None = None,
+    dry_run: bool = False,
 ) -> str:
     pre_lines = [
         "set -e",
         *_shell_hook_lines(component_keys, "preinstall", layout=layout),
         "exit 0",
     ]
+
+    pre_script = _scriptlet(pre_lines)
+    if not dry_run:
+        pre_script = common.linux_node_update_hook(
+            pre_script, payload_tree / "opt/buckyos", version or f"{rpm_version}+{rpm_release}",
+            "full" if runs_containers else "lite",
+        )
 
     post_lines = [
         "set -e",
@@ -594,7 +603,7 @@ def _render_spec(
             "rpm_version": rpm_version,
             "rpm_release": rpm_release,
             "payload_tree": payload_arg,
-            "pre_script": _scriptlet(pre_lines),
+            "pre_script": pre_script,
             "post_script": _scriptlet(post_lines),
             "preun_script": _scriptlet(preun_lines),
             "postun_script": _scriptlet(postun_lines),
@@ -661,6 +670,7 @@ def build_rpm(
             (rpmbuild_root / subdir).mkdir(parents=True, exist_ok=True)
         payload_root.mkdir(parents=True, exist_ok=True)
         _stage_buckyos_app_root(src_root=src_root, dst_root=payload_root, layout=layout)
+        common.stage_updater_record(payload_root, "linux", canonical_arch, version)
         _normalize_tree_modes(payload_tree / "opt")
 
     spec_text = _render_spec(
@@ -669,6 +679,8 @@ def build_rpm(
         payload_tree=payload_tree,
         layout=layout,
         component_keys=component_keys,
+        version=version,
+        dry_run=dry_run,
         runs_containers=bool(product.get("capabilities", {}).get("container", False)),
     )
     build_cmd = [
@@ -677,6 +689,8 @@ def build_rpm(
         f"_topdir {rpmbuild_root}",
         "--define",
         "_enable_debug_packages 0",
+        "--define",
+        "_binary_filedigest_algorithm 8",
         "--target",
         rpm_architecture,
         "-bb",
@@ -838,9 +852,16 @@ def verify_pkg(
 
         try:
             scripts_text = _rpm_query(pkg_path, ["-qp", "--scripts"])
+            entries = _rpm_query(pkg_path, ["-qp", "--qf", "[%{FILENAMES}\t%{FILEDIGESTS}\n]"]).splitlines()
+            binary = "/opt/buckyos/bin/node-updater/node_updater\t"
+            digests = [entry[len(binary):] for entry in entries if entry.startswith(binary)]
+            if len(digests) == 1:
+                common.verify_embedded_updater(scripts_text, digests[0], failures)
+            else:
+                failures.append("missing node_updater digest in RPM payload")
             required_script_snippets = [
-                'rm -rf "$BUCKYOS_ROOT/bin/"',
-                "systemctl stop buckyos.service >/dev/null 2>&1 || true",
+                "BUCKYOS_UPDATER_GZIP",
+                'run_updater("migrate")',
                 "systemctl daemon-reload",
                 "systemctl enable buckyos.service",
                 "systemctl start buckyos.service",

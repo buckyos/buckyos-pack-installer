@@ -538,6 +538,7 @@ def build_macos_distribution_pkg(
                 _stage_buckyos_app_root(src_root=src, dst_root=dst, layout=layout)
                 if comp.key == "buckyos":
                     common.stage_desktop_profiles(src, dst)
+                    common.stage_updater_record(dst, "macos", architecture, version)
             else:
                 if src.is_dir():
                     if str(target).endswith(".app"):
@@ -580,6 +581,10 @@ def build_macos_distribution_pkg(
             if not dry_run:
                 _materialize_pkg_scripts_from_templates(comp.key, templates_dir, scripts_dir)
                 if comp.key == "buckyos":
+                    shutil.copy2(src / "bin/node-updater/node_updater", scripts_dir / "node_updater")
+                    shutil.copy2(src / "bin/stop_osx.sh", scripts_dir / "stop_osx.sh")
+                    (scripts_dir / "target-build").write_text(version + "\n")
+                    (scripts_dir / "node_updater").chmod(0o755)
                     shutil.copy2(templates_dir / "desktop_mode.zsh", scripts_dir / "desktop_mode.zsh")
                     shutil.copytree(src / "etc" / "product-profiles", scripts_dir / "profiles", dirs_exist_ok=True)
                 # The scripts read the package's product edition (preinstall:
@@ -964,6 +969,9 @@ def verify_pkg(
                 for snippet in required_preinstall_snippets:
                     if snippet not in preinstall_text:
                         failures.append(f"buckyos preinstall missing desktop mode selection: {snippet}")
+                for asset in ("node_updater", "stop_osx.sh", "target-build"):
+                    if not (buckyos_pkg_dir / "Scripts" / asset).is_file():
+                        failures.append(f"missing preinstall asset {asset}")
                 helper = _pkg_script_text(buckyos_pkg_dir, "desktop_mode.zsh")
                 if helper is None or 'desktop_as_user docker info' not in helper:
                     failures.append("buckyos missing desktop-user Docker info check")

@@ -683,14 +683,6 @@ def generate_nsis_script(
         comp.kind == "bundle" and comp.key.casefold() == "buckyosapp"
         for comp in components
     )
-    bundled_stop_script = next(
-        (
-            payload_dir / comp.key / "bin" / "stop.ps1"
-            for comp in components
-            if comp.system_service and (payload_dir / comp.key / "bin" / "stop.ps1").exists()
-        ),
-        None,
-    )
     blocks: Dict[str, List[str]] = {key: [] for key in (
         "COMPONENT_VARIABLES", "DIRECTORY_VARIABLES", "DIRECTORY_CONTROLS",
         "BROWSE_CALLBACKS", "DIRECTORY_LEAVE", "COMPONENT_INIT",
@@ -700,7 +692,7 @@ def generate_nsis_script(
     # The product edition of the service payload (etc/product.json):
     # BuckyOS Desktop Lite runs no container, so its installer checks no Docker.
     edition = "full"
-    for idx, comp in enumerate(components):
+    for idx, comp in enumerate(sorted(components, key=lambda c: not c.system_service)):
         label = _sanitize_id(comp.key).replace("-", "_")
         var = f"$InstDir_{label}"
         directory_var = f"$DirReq_{label}"
@@ -734,7 +726,8 @@ def generate_nsis_script(
                 # The incoming payload is unified. Installed edition and the
                 # explicit /LITE option are resolved at install time.
                 service_prerequisites = render(
-                    "SERVICE_PREREQUISITES", LABEL=label,
+                    "SERVICE_PREREQUISITES", LABEL=label, INSTALL_VAR=var, PAYLOAD_PATH=str(comp_payload),
+                    SCRIPTS_PATH=str(WIN_PKG_PROJECT_DIR / "scripts"),
                     DOCKER_CHECK=render("DESKTOP_MODE_CHECK", LABEL=label, INSTALL_VAR=var,
                                         PAYLOAD_PATH=str(comp_payload), SCRIPTS_PATH=str(WIN_PKG_PROJECT_DIR / "scripts")),
                     VCREDIST_CHECK=render(vc_section, LABEL=label),
@@ -761,6 +754,7 @@ def generate_nsis_script(
             REQUIRED_SECTION="  SectionIn RO\n" if not comp.optional else "",
             PAYLOAD_INSTALL=payload_install, BUNDLE_INSTALL=bundle_install,
             SERVICE_INSTALL=(render("DESKTOP_MODE_APPLY", **context) + render("SERVICE_INSTALL", **context)) if comp.system_service else "",
+            COMPLETE_UPDATE=(f'  Delete "{var}.offline-pending"\n' if comp.system_service else ""),
             POST_HOOK=_render_windows_hook(templates, comp, comp_payload, var, "postinstall"),
         ))
         desc = f"Install {comp.name}" + (" (Optional)" if comp.optional else "")
@@ -788,8 +782,6 @@ def generate_nsis_script(
         LICENSE_PAGE=f'!insertmacro MUI_PAGE_LICENSE "{license_file}"\n' if license_file and license_file.exists() else "",
         VCREDIST_FUNCTIONS=(render("VCREDIST_FUNCTIONS", VCREDIST_PATH=_escape_nsis_path(str(bundled_vcredist)))
                            if has_vcredist else ""),
-        BUNDLED_STOP_SCRIPT=(f'  File /oname=stop.ps1 "{_escape_nsis_path(str(bundled_stop_script))}"\n'
-                             if bundled_stop_script is not None else ""),
         STOP_APP_FUNCTIONS=("".join(render("STOP_APP_FUNCTIONS", FUNCTION_NAME=name)
                                    for name in ("StopBuckyOSApp", "un.StopBuckyOSApp"))
                             if has_buckyosapp_bundle else ""),
@@ -897,6 +889,7 @@ def build_win_installer(
             _stage_buckyos_app_root(src_root=src, dst_root=comp_payload, layout=layout)
             if comp.system_service:
                 common.stage_desktop_profiles(src, comp_payload)
+                common.stage_updater_record(comp_payload, "windows", architecture, version)
             
             if comp.system_service:
                 scripts_src = WIN_PKG_PROJECT_DIR / "scripts"
@@ -1082,7 +1075,9 @@ def verify_pkg(
                     "ensure_firewall_rules.ps1",
                     "uninstall_cleanup.ps1",
                     "node_daemon_loader.vbs",
-                ):
+                    "node_updater.exe",
+                    "offline_update.ps1",
+                ) if any(c.system_service for c in components) else ():
                     if script.lower() not in extracted_basenames:
                         failures.append(f"Missing required script: {script}")
     
