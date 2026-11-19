@@ -1,11 +1,77 @@
 param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Build, [switch]$Silent)
 $ErrorActionPreference = 'Stop'
+# BEGIN SHARED NODE STARTUP GUARD
+function Get-NodeStartupState {
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $login = $null
+    $loginType = $null
+    if (Test-Path -LiteralPath $runKey -ErrorAction Stop) {
+        $key = Get-Item -LiteralPath $runKey -ErrorAction Stop
+        if ($key.GetValueNames() -contains 'BuckyOSDaemon') {
+            $login = $key.GetValue('BuckyOSDaemon', $null, 'DoNotExpandEnvironmentNames')
+            $loginType = $key.GetValueKind('BuckyOSDaemon').ToString()
+        }
+    }
+    $task = Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'BuckyOSNodeDaemonKeepAlive' }
+    $service = Get-CimInstance Win32_Service -Filter "Name='buckyos'" -ErrorAction Stop
+    return @{ Task = $task; Login = $login; LoginType = $loginType; RunKey = $runKey; Service = $service }
+}
+
+function Suspend-NodeStartup {
+    param($State)
+    $name = 'BuckyOSNodeDaemonKeepAlive'
+    if ($State.Task) {
+        Disable-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction Stop | Out-Null
+        Stop-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction Stop
+    }
+    if ($State.LoginType) { Remove-ItemProperty -LiteralPath $State.RunKey -Name BuckyOSDaemon -ErrorAction Stop }
+    if ($State.Service) {
+        Set-Service -Name buckyos -StartupType Disabled -ErrorAction Stop
+        Stop-Service -Name buckyos -ErrorAction Stop
+        (Get-Service -Name buckyos -ErrorAction Stop).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    }
+    $current = Get-NodeStartupState
+    if (($current.Task -and $current.Task.State -ne 'Disabled') -or $current.LoginType -or
+        ($current.Service -and ($current.Service.State -ne 'Stopped' -or $current.Service.StartMode -ne 'Disabled'))) {
+        throw 'BuckyOS startup is still enabled.'
+    }
+}
+
+function Restore-NodeStartup {
+    param($State, [string]$Root, [bool]$WasRunning)
+    if ($State.LoginType) {
+        New-ItemProperty -LiteralPath $State.RunKey -Name BuckyOSDaemon -PropertyType $State.LoginType -Value $State.Login -Force -ErrorAction Stop | Out-Null
+    }
+    if ($State.Service) {
+        $start = @{ Auto = 'auto'; Manual = 'demand'; Disabled = 'disabled' }[$State.Service.StartMode]
+        if ($start -eq 'auto' -and $State.Service.DelayedAutoStart) { $start = 'delayed-auto' }
+        if (-not $start) { throw 'Unknown BuckyOS service startup mode.' }
+        if ($State.Service.State -eq 'Running' -and $start -eq 'disabled') {
+            Set-Service -Name buckyos -StartupType Manual -ErrorAction Stop
+            Start-Service -Name buckyos -ErrorAction Stop
+        }
+        & sc.exe config buckyos start= $start | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot restore the BuckyOS service startup mode.' }
+        if ($State.Service.State -eq 'Running' -and $start -ne 'disabled') { Start-Service -Name buckyos -ErrorAction Stop }
+    }
+    $taskEnabled = $State.Task -and $State.Task.State -ne 'Disabled'
+    if ($taskEnabled) { Enable-ScheduledTask -TaskPath '\' -TaskName $State.Task.TaskName -ErrorAction Stop | Out-Null }
+    if ($WasRunning -and (!$State.Service -or $State.Service.State -ne 'Running')) {
+        if ($taskEnabled) { Start-ScheduledTask -TaskPath '\' -TaskName $State.Task.TaskName -ErrorAction Stop }
+        else {
+            $daemon = Join-Path $Root 'bin\node-daemon\node_daemon.exe'
+            Start-Process -FilePath $daemon -WorkingDirectory ([IO.Path]::GetDirectoryName($daemon)) -ArgumentList '--enable_active' -ErrorAction Stop
+        }
+    }
+}
+# END SHARED NODE STARTUP GUARD
+
 try {
     $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $prefix = $Root + '\'
     $pending = $Root + '.offline-pending'
     . (Join-Path $PSScriptRoot 'desktop-mode/install_mode.ps1')
-    $selection = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'desktop-mode/state.json') | ConvertFrom-Json
+    $selection = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $PSScriptRoot 'desktop-mode/state.json') | ConvertFrom-Json
     $profile = $selection.Edition
     if ($profile -notin 'full','lite') { throw "Invalid selected profile $profile" }
     $mode = if ($Silent) { 'silent' } else { 'interactive' }
@@ -48,26 +114,22 @@ try {
         $security = $previous.security_root
     } else {
         if ($existing -and (Invoke-Updater 'preflight') -cne 'success') { throw 'Application compatibility preflight failed' }
-        $file = [IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
+        $temporary = $pending + '.' + [guid]::NewGuid().ToString('N')
         try {
-            $record = @{ target_build = $Build; profile = $profile; security_root = $security } | ConvertTo-Json -Compress
-            $bytes = [Text.Encoding]::UTF8.GetBytes($record)
-            $file.Write($bytes, 0, $bytes.Length)
-            $file.Flush($true)
-        } finally { $file.Dispose() }
+            $file = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+            try {
+                $record = @{ target_build = $Build; profile = $profile; security_root = $security } | ConvertTo-Json -Compress
+                $bytes = [Text.Encoding]::UTF8.GetBytes($record)
+                $file.Write($bytes, 0, $bytes.Length)
+                $file.Flush($true)
+            } finally { $file.Dispose() }
+            [IO.File]::Move($temporary, $pending)
+        } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
     }
     if (!$existing -and !$resuming) { exit 0 }
-    $name = 'BuckyOSNodeDaemonKeepAlive'
-    $task = Get-ScheduledTask | Where-Object { $_.TaskName -eq $name -and $_.TaskPath -eq '\' }
+    $startup = Get-NodeStartupState
     $wasRunning = @(Get-Writers | Where-Object Name -eq 'node_daemon.exe').Count -ne 0
-    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    $login = (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).BuckyOSDaemon
-    if ($task) {
-        Disable-ScheduledTask -TaskName $name | Out-Null
-        Stop-ScheduledTask -TaskName $name
-        if ((Get-ScheduledTask -TaskName $name).State -ne 'Disabled') { throw 'Keepalive task is still enabled' }
-    }
-    if ($login) { Remove-ItemProperty $runKey -Name BuckyOSDaemon }
+    Suspend-NodeStartup $startup
     foreach ($writer in Get-Writers) {
         Stop-Process -Id $writer.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -109,10 +171,7 @@ try {
     $recovery = Invoke-Updater 'migrate'
     if ($recovery -cne 'success') {
         if (!$resuming -and $recovery -in 'unchanged','rolled_back') {
-            if ($login) { Set-ItemProperty $runKey -Name BuckyOSDaemon -Value $login }
-            if ($task -and $task.State -ne 'Disabled') { Enable-ScheduledTask -TaskName $name | Out-Null }
-            if ($wasRunning -and $task) { Start-ScheduledTask -TaskName $name }
-            elseif ($wasRunning) { throw 'Start the old runtime manually before retrying' }
+            Restore-NodeStartup $startup $Root $wasRunning
             Remove-Item -LiteralPath $pending
         }
         throw "Node migration failed ($recovery)"

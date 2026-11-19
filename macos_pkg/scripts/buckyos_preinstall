@@ -70,7 +70,14 @@ else
     RESUMING=1
   else
     [[ ! -d "$BUCKYOS_ROOT" || -z "$(ls -A "$BUCKYOS_ROOT")" ]] || run_updater preflight
-    /usr/bin/perl -MFcntl=:DEFAULT -MJSON::PP -MIO::Handle -e 'sysopen my $f,$ARGV[0],O_CREAT|O_EXCL|O_WRONLY,0600 or die $!; print $f encode_json({target_build=>$ARGV[1],profile=>$ARGV[2],security_root=>$ARGV[3]}); $f->flush && $f->sync or die $!' "$PENDING" "$TARGET_BUILD" "$SELECTED_EDITION" "${BUCKYOS_SECURITY_ROOT:-$BUCKYOS_ROOT/security}"
+    /usr/bin/perl -MFile::Temp=tempfile -MFile::Basename=dirname -MEncode=decode_utf8 -MJSON::PP -MIO::Handle -e '
+      my ($path,$build,$profile,$security) = @ARGV;
+      my ($fh,$tmp) = tempfile(".node-offline-XXXXXX", DIR => dirname($path), UNLINK => 1);
+      print {$fh} encode_json({target_build=>$build,profile=>$profile,security_root=>decode_utf8($security,1)}) or die $!;
+      $fh->flush && $fh->sync && close($fh) or die $!;
+      rename($tmp,$path) or die $!;
+    ' "$PENDING" "$TARGET_BUILD" "$SELECTED_EDITION" "${BUCKYOS_SECURITY_ROOT:-$BUCKYOS_ROOT/security}"
+    sync
   fi
 fi
 
