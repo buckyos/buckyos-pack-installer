@@ -578,7 +578,7 @@ def _render_spec(
     if not dry_run:
         pre_script = common.linux_node_update_hook(
             pre_script, payload_tree / "opt/buckyos", version or f"{rpm_version}+{rpm_release}",
-            "full" if runs_containers else "lite",
+            "full" if runs_containers else "lite", "rpm",
         )
 
     post_lines = [

@@ -12,6 +12,11 @@ try {
         return 'no'
     }
     if ($Action -eq 'Select') {
+        $pending = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '.offline-pending'
+        if (Test-Path -LiteralPath $pending) {
+            $record = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
+            if ($record.profile -eq 'lite') { $Lite = $true }
+        }
         $mode = Select-DesktopMode $Root -Silent:$Silent -Lite:$Lite -Offline
         $profile = Read-DesktopProfile (Join-Path $Profiles ($mode.Edition + '.json'))
         if ($profile.edition -cne $mode.Edition) { throw 'Mismatched product profile.' }

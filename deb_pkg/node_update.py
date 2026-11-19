@@ -72,24 +72,29 @@ def stop_writers(root, profile):
             raise RuntimeError("BuckyOS application containers are still running")
 
 
-def prepare(root, build, target_profile, work, unit_dir):
+def prepare(root, build, target_profile, work, unit_dir, package_type):
     updater = work / "node_updater"
     pending = Path(str(root) + ".offline-pending")
     hold = Path(str(root) + ".offline-hold")
+    security = os.environ.get("BUCKYOS_SECURITY_ROOT")
+    expected = {"target_build": build, "package": package_type, "profile": target_profile}
     if Path(str(root) + ".online-pending.json").exists():
         raise RuntimeError("Complete the interrupted online installation first")
     if hold.exists() and not pending.exists():
         raise RuntimeError("Offline recovery information is incomplete; keep the service stopped")
     resuming = pending.exists()
-    if resuming and pending.read_text().strip() != build:
-        raise RuntimeError("Reinstall the pending offline build " + pending.read_text().strip())
+    if resuming:
+        prior = json.loads(pending.read_bytes())
+        if any(prior.get(k) != v for k, v in expected.items()) or (security and security != prior["security_root"]):
+            raise RuntimeError("Reinstall the pending offline package " + pending.read_text().strip())
+        security = prior["security_root"]
+    security = security or str(root / "security")
     if subprocess.check_output([updater, "--version"], text=True).strip() != build:
         raise RuntimeError("Bundled node_updater build differs from package " + build)
     profile_file = root / "etc/product.json"
     if profile_file.exists() and json.loads(profile_file.read_bytes())["edition"] != target_profile:
         raise RuntimeError("Package edition differs from installed profile")
     mode = "silent" if os.getenv("BUCKYOS_INSTALL_SILENT") == "1" or os.getenv("DEBIAN_FRONTEND") == "noninteractive" else "interactive"
-    security = os.environ.get("BUCKYOS_SECURITY_ROOT") or str(root / "security")
 
     def run_updater(phase):
         result = work / (phase + ".json")
@@ -101,6 +106,8 @@ def prepare(root, build, target_profile, work, unit_dir):
             raise RuntimeError("Updater returned a different target build")
         if run.returncode or report["status"] != "success":
             print(json.dumps(report), file=sys.stderr)
+            if report["status"] not in ("unsupported_schema", "migration_failed"):
+                return "incomplete"
             recovery = report.get("recovery")
             return recovery if recovery in ("unchanged", "rolled_back") else "incomplete"
         return "success"
@@ -109,7 +116,7 @@ def prepare(root, build, target_profile, work, unit_dir):
     if existing and not resuming and run_updater("preflight") != "success":
         raise RuntimeError("Compatibility preflight failed")
     if not resuming:
-        mark(pending, build)
+        mark(pending, json.dumps(dict(expected, security_root=security)))
     if not existing and not resuming:
         return
     active = subprocess.run(["systemctl", "is-active", "--quiet", "buckyos.service"]).returncode == 0
@@ -117,7 +124,13 @@ def prepare(root, build, target_profile, work, unit_dir):
         mark(hold, build)
     dropin = unit_dir / "buckyos.service.d"
     dropin.mkdir(parents=True, exist_ok=True)
-    (dropin / "90-offline-install.conf").write_text("[Unit]\nConditionPathExists=!" + str(hold) + "\n")
+    condition = dropin / "90-offline-install.conf"
+    with condition.open("w") as stream:
+        stream.write("[Unit]\nConditionPathExists=!" + str(hold) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_parent(condition)
+    sync_parent(dropin)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     state = subprocess.check_output(["systemctl", "show", "-p", "LoadState", "--value", "buckyos.service"], text=True).strip()
     if state != "not-found":
@@ -142,4 +155,4 @@ if __name__ == "__main__":
     root = Path(sys.argv[1]).resolve()
     lock = os.open(str(root) + ".online-install.lock", os.O_NOFOLLOW | os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    prepare(root, sys.argv[2], sys.argv[3], Path(__file__).parent, Path("/etc/systemd/system"))
+    prepare(root, sys.argv[2], sys.argv[3], Path(__file__).parent, Path("/etc/systemd/system"), sys.argv[4])

@@ -191,6 +191,15 @@ if [ "$started" -eq 2 ]; then
 fi
 if [ "$started" -ne 0 ] || ! wait_for_node_daemon; then
   echo "[buckyos] postinstall: BuckyOS Runtime did not start." >&2
+  user="$(console_user || true)"
+  if [[ -n "$user" ]]; then
+    job="gui/$(id -u "$user")/com.buckyos.runtime"
+    launchctl disable "$job"
+    if launchctl print "$job" >/dev/null 2>&1; then run_with_timeout 30 launchctl bootout "$job"; fi
+  fi
+  if [[ -f "$BUCKYOS_ROOT/bin/stop_osx.sh" ]]; then
+    BUCKYOS_ROOT="$BUCKYOS_ROOT" run_with_timeout 90 /bin/sh "$BUCKYOS_ROOT/bin/stop_osx.sh"
+  fi
   "$RUNTIME_BIN" service status --root "$REAL_BUCKYOS_ROOT" >&2 || true
   find "${REAL_BUCKYOS_ROOT}/logs/node_daemon" -maxdepth 1 -type f -print >&2 || true
   exit 1

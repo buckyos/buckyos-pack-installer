@@ -352,7 +352,19 @@ dep_check_@@LABEL@@_done:
   SetOutPath "$PLUGINSDIR"
   File /oname=node_updater.exe "@@PAYLOAD_PATH@@\bin\node-updater\node_updater.exe"
   File /oname=offline_update.ps1 "@@SCRIPTS_PATH@@\offline_update.ps1"
+  GetFullPathName $0 "@@INSTALL_VAR@@\.buckyos-root"
+  ${GetParent} "$0" @@INSTALL_VAR@@
+  ${GetParent} "@@INSTALL_VAR@@" $0
+  CreateDirectory "$0"
   StrCpy $0 "@@INSTALL_VAR@@.online-install.lock"
+  System::Call 'kernel32::GetFileAttributesW(w r0)i.r1'
+  ${If} $1 != -1
+    IntOp $2 $1 & 0x400
+    ${If} $2 != 0
+      SetErrorLevel 50
+      Abort
+    ${EndIf}
+  ${EndIf}
   System::Call 'kernel32::CreateFileW(w r0,i 0xC0000000,i 0,p 0,i 4,i 0x00200000,p 0)p.r1'
   ${If} $1 == -1
     DetailPrint "Another installer is using @@INSTALL_VAR@@"
@@ -461,9 +473,19 @@ open_vcredist_@@LABEL@@:
 
   ; Run seed defaults script
   nsExec::ExecToLog 'powershell.exe -ExecutionPolicy Bypass -File "@@INSTALL_VAR@@\scripts\seed_defaults.ps1"'
+  Pop $0
+  ${If} $0 != 0
+    SetErrorLevel 60
+    Abort
+  ${EndIf}
   ; Allow installed service executables through Windows Firewall before first launch
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "@@INSTALL_VAR@@\scripts\ensure_firewall_rules.ps1"'
 
+  Pop $0
+  ${If} $0 != 0
+    SetErrorLevel 60
+    Abort
+  ${EndIf}
   ; Save install directory to registry
   WriteRegStr HKCU "Software\BuckyOS" "BuckyOSUserDir" "@@INSTALL_VAR@@"
 ; @@template BUNDLE_INSTALL@@

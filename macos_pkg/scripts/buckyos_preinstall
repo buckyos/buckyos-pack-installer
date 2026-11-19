@@ -25,7 +25,12 @@ if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 && "${BUCKYOS_PKG_LOCKED:-0}" != 1 ]];
 fi
 SCRIPT_DIR="${0:A:h}"
 if [[ -f "$SCRIPT_DIR/desktop_mode.zsh" ]]; then source "$SCRIPT_DIR/desktop_mode.zsh"; else source "$SCRIPT_DIR/MODE.zsh"; fi
-if [[ -n "${BUCKYOS_SELECTED_EDITION:-}" ]]; then
+if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 && -e "$BUCKYOS_ROOT.offline-pending" ]]; then
+  pending_profile="$(/usr/bin/plutil -extract profile raw -o - "$BUCKYOS_ROOT.offline-pending")"
+  [[ "$(desktop_profile_edition "$SCRIPT_DIR/profiles/$pending_profile.json")" == "$pending_profile" ]] || exit 1
+  SELECTED_EDITION="$pending_profile"
+  print -r -- "$SELECTED_EDITION" > "$SCRIPT_DIR/selected-mode"
+elif [[ -n "${BUCKYOS_SELECTED_EDITION:-}" ]]; then
   SELECTED_EDITION="$BUCKYOS_SELECTED_EDITION"
 else
   SELECTED_EDITION="$(desktop_select_mode "$BUCKYOS_ROOT" "${BUCKYOS_INSTALL_SILENT:-0}" "${BUCKYOS_INSTALL_LITE:-0}" 0)" || exit 1
@@ -57,11 +62,15 @@ if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" == 1 ]]; then
 else
   [[ ! -e "$BUCKYOS_ROOT.online-pending.json" ]] || { print -u2 'Complete the pending online install'; exit 1; }
   if [[ -e "$PENDING" ]]; then
-    [[ "$(cat "$PENDING")" == "$TARGET_BUILD" ]] || { print -u2 "Reinstall the pending build $(cat "$PENDING")"; exit 1; }
+    previous="$(/usr/bin/plutil -extract target_build raw -o - "$PENDING")"
+    [[ "$previous" == "$TARGET_BUILD" ]] || { print -u2 "Reinstall the pending build $previous"; exit 1; }
+    saved_security="$(/usr/bin/plutil -extract security_root raw -o - "$PENDING")"
+    [[ -z "${BUCKYOS_SECURITY_ROOT:-}" || "$BUCKYOS_SECURITY_ROOT" == "$saved_security" ]] || { print -u2 'Pending security directory differs'; exit 1; }
+    export BUCKYOS_SECURITY_ROOT="$saved_security"
     RESUMING=1
   else
     [[ ! -d "$BUCKYOS_ROOT" || -z "$(ls -A "$BUCKYOS_ROOT")" ]] || run_updater preflight
-    /usr/bin/perl -MFcntl=:DEFAULT -MIO::Handle -e 'sysopen my $f,$ARGV[0],O_CREAT|O_EXCL|O_WRONLY,0600 or die $!; print $f "$ARGV[1]\n"; $f->flush && $f->sync or die $!' "$PENDING" "$TARGET_BUILD"
+    /usr/bin/perl -MFcntl=:DEFAULT -MJSON::PP -MIO::Handle -e 'sysopen my $f,$ARGV[0],O_CREAT|O_EXCL|O_WRONLY,0600 or die $!; print $f encode_json({target_build=>$ARGV[1],profile=>$ARGV[2],security_root=>$ARGV[3]}); $f->flush && $f->sync or die $!' "$PENDING" "$TARGET_BUILD" "$SELECTED_EDITION" "${BUCKYOS_SECURITY_ROOT:-$BUCKYOS_ROOT/security}"
   fi
 fi
 
@@ -74,6 +83,19 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
     owner="$(desktop_user || true)"
   fi
   launch_was_active=0
+  system_was_active=0
+  agent_was_active=0
+  if launchctl print system/buckyos.service >/dev/null 2>&1; then system_was_active=1; fi
+  if [[ -f "$AGENT_PLIST" && -z "$owner" ]]; then
+    print -u2 "Cannot determine which desktop account owns the legacy LaunchAgent"
+    exit 1
+  fi
+  for plist in "$DAEMON_PLIST" "$AGENT_PLIST"; do
+    if [[ -e "$plist" ]]; then
+      [[ ! -e "$plist.node-updater-disabled" && ! -L "$plist" ]] || { print -u2 "Ambiguous launchd configuration at $plist"; exit 1; }
+      mv "$plist" "$plist.node-updater-disabled"
+    fi
+  done
   if [[ -n "$owner" ]]; then
     domain="gui/$(id -u "$owner")"
     job="$domain/com.buckyos.runtime"
@@ -81,11 +103,12 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
     launchctl disable "$job"
     if [[ "$launch_was_active" == 1 ]]; then run_with_timeout 30 launchctl bootout "$job"; fi
     if launchctl print "$domain/buckyos.service" >/dev/null 2>&1; then
+      agent_was_active=1
       launchctl disable "$domain/buckyos.service"
       run_with_timeout 30 launchctl bootout "$domain/buckyos.service"
     fi
   fi
-  if launchctl print system/buckyos.service >/dev/null 2>&1; then
+  if [[ "$system_was_active" == 1 ]]; then
     launchctl disable system/buckyos.service
     run_with_timeout 30 launchctl bootout system/buckyos.service
   fi
@@ -101,7 +124,18 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
   fi
   if ! run_updater migrate; then
     if [[ "$RESUMING" == 0 && -s "$work/migrate.json" ]] && /usr/bin/perl -MJSON::PP -0777 -ne \
-      'my $d=decode_json($_); exit 1 unless $d->{target_build} eq $ENV{BUCKYOS_EXPECTED_BUILD} && ($d->{recovery}//"") =~ /\A(?:unchanged|rolled_back)\z/' "$work/migrate.json"; then
+      'my $d=decode_json($_); exit 1 unless $d->{target_build} eq $ENV{BUCKYOS_EXPECTED_BUILD} && ($d->{status}//"") =~ /\A(?:unsupported_schema|migration_failed)\z/ && ($d->{recovery}//"") =~ /\A(?:unchanged|rolled_back)\z/' "$work/migrate.json"; then
+      for plist in "$DAEMON_PLIST" "$AGENT_PLIST"; do
+        if [[ -f "$plist.node-updater-disabled" ]]; then mv "$plist.node-updater-disabled" "$plist"; fi
+      done
+      if [[ "$system_was_active" == 1 ]]; then
+        launchctl enable system/buckyos.service
+        launchctl bootstrap system "$DAEMON_PLIST"
+      fi
+      if [[ "$agent_was_active" == 1 ]]; then
+        launchctl enable "$domain/buckyos.service"
+        launchctl bootstrap "$domain" "$AGENT_PLIST"
+      fi
       if [[ -n "$owner" ]]; then launchctl enable "$job"; fi
       if [[ "$launch_was_active" == 1 ]]; then "$OLD_RUNTIME" service start --root "$BUCKYOS_ROOT"; fi
       rm -f "$PENDING"
@@ -110,7 +144,7 @@ if [[ "$RESUMING" == 1 || ( -d "$BUCKYOS_ROOT" && -n "$(ls -A "$BUCKYOS_ROOT")" 
   fi
 fi
 
-rm -f "$DAEMON_PLIST" "$AGENT_PLIST"
+rm -f "$DAEMON_PLIST.node-updater-disabled" "$AGENT_PLIST.node-updater-disabled"
 echo "[buckyos] preinstall: remove module paths (keep data)"
 # BEGIN AUTO-GENERATED: modules
 rm -rf "$BUCKYOS_ROOT/bin/node-daemon"

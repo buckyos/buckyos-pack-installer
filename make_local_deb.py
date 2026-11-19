@@ -456,7 +456,7 @@ def materialize_deb_control_dir(
     (debian_dir / "preinst").write_text(
         common.linux_node_update_hook(
             _render_deb_maintainer_script(step="preinstall", component_keys=component_keys, layout=layout),
-            source_rootfs or layout.source_rootfs, version, "full" if runs_containers else "lite",
+            source_rootfs or layout.source_rootfs, version, "full" if runs_containers else "lite", "deb",
         ),
         encoding="utf-8",
     )

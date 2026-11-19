@@ -434,7 +434,7 @@ def verify_paios_images(extract_root: Path, raw_arch: str, failures: list[str], 
             print(f"[verify] paios image {name} {arch}: {file_name} ({size / (1024 * 1024):.1f} MB) OK")
 
 
-def linux_node_update_hook(script: str, rootfs: Path, version: str, edition: str) -> str:
+def linux_node_update_hook(script: str, rootfs: Path, version: str, edition: str, package_type: str) -> str:
     marker = "# NODE_UPDATE_PREINSTALL"
     if marker not in script:
         return script
@@ -456,7 +456,7 @@ def linux_node_update_hook(script: str, rootfs: Path, version: str, edition: str
         'cat > "$work/prepare.py" <<\'BUCKYOS_NODE_PREPARE\'',
         body.rstrip(),
         "BUCKYOS_NODE_PREPARE",
-        f'python3 "$work/prepare.py" "$BUCKYOS_ROOT" {shlex.quote(version)} {shlex.quote(edition)}',
+        f'python3 "$work/prepare.py" "$BUCKYOS_ROOT" {shlex.quote(version)} {shlex.quote(edition)} {shlex.quote(package_type)}',
     ]
     return script.replace(marker, "\n".join(lines))
 

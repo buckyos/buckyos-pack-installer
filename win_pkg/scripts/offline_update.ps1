@@ -4,7 +4,9 @@ try {
     $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $prefix = $Root + '\'
     $pending = $Root + '.offline-pending'
-    $profile = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'desktop-mode/state.json') | ConvertFrom-Json).Edition
+    . (Join-Path $PSScriptRoot 'desktop-mode/install_mode.ps1')
+    $selection = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'desktop-mode/state.json') | ConvertFrom-Json
+    $profile = $selection.Edition
     if ($profile -notin 'full','lite') { throw "Invalid selected profile $profile" }
     $mode = if ($Silent) { 'silent' } else { 'interactive' }
     $security = if ($env:BUCKYOS_SECURITY_ROOT) { $env:BUCKYOS_SECURITY_ROOT } else { Join-Path $Root security }
@@ -18,6 +20,7 @@ try {
         if ($report.target_build -cne $Build) { throw 'Updater target build mismatch' }
         if ($code -eq 0 -and $report.status -ceq 'success') { return 'success' }
         [Console]::Error.WriteLine(($report | ConvertTo-Json -Depth 10))
+        if ($report.status -cnotin "migration_failed","unsupported_schema") { return "incomplete" }
         if ($report.recovery -cin "unchanged","rolled_back") { return [string]$report.recovery }
         return "incomplete"
     }
@@ -39,13 +42,16 @@ try {
     $resuming = Test-Path -LiteralPath $pending
     $existing = (Test-Path -LiteralPath $Root) -and @(Get-ChildItem -LiteralPath $Root -Force).Count -gt 0
     if ($resuming) {
-        $previous = [IO.File]::ReadAllText($pending).Trim()
-        if ($previous -cne $Build) { throw "Reinstall pending offline build $previous" }
+        $previous = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
+        if ($previous.target_build -cne $Build -or $previous.profile -cne $profile) { throw "Reinstall pending offline build $($previous.target_build) and profile $($previous.profile)" }
+        if ($env:BUCKYOS_SECURITY_ROOT -and $security -ne $previous.security_root) { throw 'Pending security directory differs' }
+        $security = $previous.security_root
     } else {
         if ($existing -and (Invoke-Updater 'preflight') -cne 'success') { throw 'Application compatibility preflight failed' }
         $file = [IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
         try {
-            $bytes = [Text.Encoding]::UTF8.GetBytes($Build)
+            $record = @{ target_build = $Build; profile = $profile; security_root = $security } | ConvertTo-Json -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($record)
             $file.Write($bytes, 0, $bytes.Length)
             $file.Flush($true)
         } finally { $file.Dispose() }
@@ -68,14 +74,37 @@ try {
     for ($i=0; $i -lt 50 -and @(Get-Writers).Count; $i++) { Start-Sleep -Milliseconds 100 }
     if (@(Get-Writers).Count) { throw 'BuckyOS writers are still running' }
     if ($profile -eq 'full') {
-        $ids = @(docker ps -q --filter 'label=buckyos.app_instance_id')
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate application containers' }
-        if ($ids.Count) {
-            & docker rm -f @ids
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot stop application containers' }
+        $backend = $selection.Backend
+        $oldBackend = Join-Path $Root 'etc/container-runtime'
+        if (Test-Path -LiteralPath $oldBackend) {
+            $installed = (Get-Content -LiteralPath $oldBackend -Raw).Trim()
+            if ($installed) { $backend = $installed }
         }
-        $active = @(docker ps -q --filter 'label=buckyos.app_instance_id')
-        if ($LASTEXITCODE -ne 0 -or $active.Count) { throw 'Cannot confirm all containers stopped' }
+        if ($backend -cnotin 'docker','wslc') { throw "Unknown installed container runtime $backend" }
+        $engine = Find-DesktopProgram ($backend + '.exe')
+        if (!$engine) { throw "Cannot verify writers in the installed $backend runtime" }
+        function Get-AppContainers {
+            $query = if ($backend -eq 'wslc') { @('container','ls','-a','--filter','label=buckyos.app_instance_id','--format','json') }
+                     else { @('ps','-aq','--filter','label=buckyos.app_instance_id') }
+            $response = Invoke-DesktopCommand $engine $query
+            if ($response.Code -ne 0) { throw "Cannot enumerate application containers: $($response.Error)" }
+            if ([string]::IsNullOrWhiteSpace($response.Output)) { return }
+            if ($backend -eq 'wslc') {
+                try { $rows = @($response.Output | ConvertFrom-Json -ErrorAction Stop) }
+                catch { $rows = @($response.Output -split '\r?\n' | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop }) }
+                $ids = @($rows | ForEach-Object { $_.ID })
+            } else { $ids = @($response.Output -split '\s+' | Where-Object { $_ }) }
+            foreach ($id in $ids) {
+                if ($id -isnot [string] -or $id -cnotmatch '\A[0-9a-f]+\z') { throw 'Invalid labelled container ID' }
+                $id
+            }
+        }
+        $ids = @(Get-AppContainers)
+        if ($ids.Count) {
+            $stop = Invoke-DesktopCommand $engine (@('rm','-f') + $ids)
+            if ($stop.Code -ne 0) { throw "Cannot stop application containers: $($stop.Error)" }
+        }
+        if (@(Get-AppContainers).Count) { throw 'Cannot confirm all containers stopped' }
     }
     $recovery = Invoke-Updater 'migrate'
     if ($recovery -cne 'success') {

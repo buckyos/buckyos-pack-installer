@@ -56,7 +56,7 @@ sys.exit(data.get("code", 0))
     def run_hook(self, preflight, migrate):
         reports = json.dumps({"preflight": preflight, "migrate": migrate})
         with patch.dict(os.environ, {**self.env, "FIXTURE_REPORTS": reports}), patch.object(self.hook, "writers", return_value=[]):
-            self.hook.prepare(self.root, self.build, "lite", self.work, self.work / "units")
+            self.hook.prepare(self.root, self.build, "lite", self.work, self.work / "units", "deb")
 
     def test_conflict_before_stop(self):
         with self.assertRaisesRegex(RuntimeError, "preflight"):
@@ -78,7 +78,7 @@ sys.exit(data.get("code", 0))
         with self.assertRaises(FileNotFoundError):
             self.run_hook(self.success, {"write": False, "code": 2})
         self.assertTrue(self.hold.is_file())
-        self.assertEqual(self.pending.read_text().strip(), self.build)
+        self.assertEqual(json.loads(self.pending.read_bytes())["target_build"], self.build)
         self.assertNotIn("start buckyos.service", self.log.read_text())
         self.log.write_text("")
         self.run_hook({"code": 9}, self.success)
