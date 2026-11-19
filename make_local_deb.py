@@ -244,6 +244,8 @@ def _stage_buckyos_app_root(*, src_root: Path, dst_root: Path, layout: AppLayout
             d.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(s, d)
 
+    common.stage_licenses(src_root, dst_root)
+
 
 def _normalize_tree_modes(root: Path) -> None:
     if not root.exists():
@@ -602,8 +604,8 @@ def _verify_linux_dependencies(
 def _linux_payload_allowlist(layout: AppLayout, *, include_systemd_service: bool) -> tuple[List[str], List[str]]:
     root = "opt/buckyos"
     defaults_root = f"{root}/{BUCKYOS_DEFAULTS_SUBDIR}"
-    allowed_prefixes: List[str] = []
-    allowed_exact = ["opt", root, defaults_root]
+    allowed_prefixes: List[str] = [f"{root}/licenses", f"{root}/share/licenses"]
+    allowed_exact = ["opt", root, defaults_root, f"{root}/share"]
 
     def add_prefix(prefix: str) -> None:
         allowed_prefixes.append(prefix)
@@ -726,6 +728,7 @@ def verify_pkg(
     project_yaml_path: Path,
     manifest_path: Path | None = None,
     require_paios_images: bool = False,
+    require_ext_tools: bool = False,
 ) -> int:
     """
     Verify a built Debian package using dpkg-deb.
@@ -751,6 +754,8 @@ def verify_pkg(
     except Exception:
         dpkg_deb_ok = False
         print("[verify] Warning: dpkg-deb not found, skipping payload inspection")
+        if require_ext_tools:
+            failures.append("dpkg-deb is required to verify the ext-core tar")
         if require_paios_images:
             failures.append("dpkg-deb is required to verify paios image tarballs")
 
@@ -811,6 +816,7 @@ def verify_pkg(
                     failures,
                     required=require_paios_images,
                 )
+                common.verify_ext_tools(extract_dir, failures, required=require_ext_tools)
 
             try:
                 subprocess.run(["dpkg-deb", "-e", str(pkg_path), str(control_dir)], check=True)
@@ -1055,6 +1061,7 @@ def main(argv: List[str]) -> int:
     p_verify.add_argument("--project", default=str(PROJECT_YAML), help="Path to bucky_project.yaml")
     p_verify.add_argument("--manifest", default=None, help="Path to generated project manifest JSON")
     p_verify.add_argument("--require-paios-images", action="store_true", help="Fail unless bin/paios-images/ carries the manifest and the target-arch image tarballs")
+    p_verify.add_argument("--require-ext-tools", action="store_true", help="Fail unless bin/ext-tools/ carries the manifest and an ext-core tar matching it")
 
     for name in ("install", "update", "uninstall"):
         p = sub.add_parser(name, help=f"Local filesystem action: {name}")
@@ -1108,6 +1115,7 @@ def main(argv: List[str]) -> int:
             project_yaml_path=Path(args.project),
             manifest_path=Path(args.manifest).resolve() if args.manifest else None,
             require_paios_images=bool(args.require_paios_images),
+            require_ext_tools=bool(args.require_ext_tools),
         )
 
     layout = resolve_app_layout(

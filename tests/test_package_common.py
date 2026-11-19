@@ -13,6 +13,33 @@ import package_common as common
 
 
 class PackageCommonTests(unittest.TestCase):
+    def test_stage_licenses_preserves_main_gateway_and_installer_materials(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            source, destination = Path(td) / "source", Path(td) / "payload"
+            materials = {
+                "licenses/buckyos/NOTICE": b"main notice\n",
+                "licenses/buckyos/source.json": b'{"commit": "fixture"}\n',
+                "share/licenses/cyfs-gateway/LICENSE": b"gateway license\n",
+                "share/licenses/cyfs-gateway/NOTICE": b"gateway notice\n",
+            }
+            for name, content in materials.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            (source / "share/unrelated.txt").write_bytes(b"not a license\n")
+            common.stage_licenses(source, destination)
+            for name, content in materials.items():
+                self.assertEqual((destination / name).read_bytes(), content)
+            self.assertFalse((destination / "share/unrelated.txt").exists())
+            for name in ("LICENSE", "NOTICE", "license.md", "license-cn.md"):
+                self.assertEqual(
+                    (destination / "licenses/installer" / name).read_bytes(),
+                    (Path(common.__file__).parent / name).read_bytes(),
+                )
+            common.stage_licenses(destination, destination)
+            for name, content in materials.items():
+                self.assertEqual((destination / name).read_bytes(), content)
+
     def test_project_load_file_accepts_json(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = Path(td) / "bucky_project.json"
@@ -188,6 +215,43 @@ class PackageCommonTests(unittest.TestCase):
 
         self.assertEqual(unexpected, ["opt/buckyos/data/user.db"])
 
+
+    def test_verify_ext_tools(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            failures: list[str] = []
+            common.verify_ext_tools(root, failures, required=False)
+            self.assertEqual(failures, [])
+            common.verify_ext_tools(root, failures, required=True)
+            self.assertEqual(len(failures), 1)
+
+            directory = root / "opt/buckyos/bin/ext-tools"
+            directory.mkdir(parents=True)
+            data = b"payload"
+            (directory / "ext_tools.json").write_text(json.dumps({
+                "schema": "buckyos.ext-tools/v1",
+                "packages": {"ext-core": {"version": "1.0.0", "platforms": {
+                    "linux-x86_64": {"file": "ext-core-linux-x86_64.tar.gz", "size": len(data), "sha256": "sha256:" + hashlib.sha256(data).hexdigest()},
+                    "darwin-arm64": {"file": "ext-core-darwin-arm64.tar.gz", "size": 1, "sha256": "sha256:0"},
+                }}},
+            }), encoding="utf-8")
+            failures = []
+            common.verify_ext_tools(root, failures, required=False)
+            self.assertEqual(failures, [], "the manifest lists platforms this package does not carry")
+            common.verify_ext_tools(root, failures, required=True)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("no ext-core tar", failures[0])
+
+            (directory / "ext-core-linux-x86_64.tar.gz").write_bytes(data)
+            failures = []
+            common.verify_ext_tools(root, failures, required=True)
+            self.assertEqual(failures, [])
+
+            (directory / "ext-core-linux-x86_64.tar.gz").write_bytes(b"tampered")
+            common.verify_ext_tools(root, failures, required=True)
+            self.assertIn("does not match", failures[0])
 
     def test_verify_paios_images(self) -> None:
         import hashlib
