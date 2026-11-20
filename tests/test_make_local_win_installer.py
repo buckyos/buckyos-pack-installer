@@ -235,6 +235,11 @@ class WindowsPackagerTests(unittest.TestCase):
             self.assertNotIn('Install or repair it now?', script)
             self.assertNotIn('Please re-run setup.', script)
             self.assertIn("File /oname=node_updater.exe", script)
+            complete = script.split('Section "-PostInstall"', 1)[1].split('SectionEnd', 1)[0]
+            self.assertIn('${SectionIsSelected} ${SEC_BUCKYOS}', complete)
+            self.assertIn('record-install --root "$InstDir_buckyos" --target-build "${PRODUCT_VERSION}"', complete)
+            self.assertLess(complete.index("record-install --root"), complete.index('Delete "$InstDir_buckyos.offline-pending"'))
+            self.assertIn("Abort", complete[complete.index("record-install --root"):complete.index('Delete "$InstDir_buckyos.offline-pending"')])
             self.assertIn('offline_update.ps1" -Root', script)
             self.assertIn("kernel32::GetFullPathNameW", script)
             self.assertIn('-InstallerLog "$InstallerLogPath"', script)

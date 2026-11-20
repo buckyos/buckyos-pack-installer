@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,30 @@ sys.exit(data.get("code", 0))
         self.env = {"PATH": str(self.work) + os.pathsep + os.environ["PATH"], "FIXTURE_LOG": str(self.log),
                     "FIXTURE_BUILD": self.build}
         self.success = {"status": "success"}
+
+    def test_postinstall_records_only_started_build_and_retains_pending_on_failure(self):
+        updater_dir = self.root / "bin/node-updater"
+        updater_dir.mkdir(parents=True)
+        (updater_dir / "release.json").write_text(json.dumps({"target_build": self.build}))
+        updater = updater_dir / "node_updater"
+        updater.write_text('#!/bin/sh\necho "$*" >> "$FIXTURE_LOG"\nexit "$RECORD_EXIT"\n')
+        updater.chmod(0o755)
+        for package in ["deb", "rpm"]:
+            hook = (PUBLISH / (package + "_pkg") / "buckyos_postinstall").read_text()
+            hook = hook.replace("/opt/buckyos", str(self.root)).replace("/etc/systemd/system", str(self.work))
+            for code in [1, 0]:
+                with self.subTest(package=package, code=code):
+                    self.log.write_text("")
+                    self.pending.touch()
+                    result = subprocess.run(
+                        ["bash", "-ec", hook], env={**os.environ, **self.env, "RECORD_EXIT": str(code)},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    calls = self.log.read_text().splitlines()
+                    self.assertLess(calls.index("is-active --quiet buckyos.service"), calls.index(
+                        f"record-install --root {self.root} --target-build {self.build}"))
+                    self.assertEqual(self.pending.exists(), code != 0)
 
     def run_hook(self, preflight, migrate):
         reports = json.dumps({"preflight": preflight, "migrate": migrate})

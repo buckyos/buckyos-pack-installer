@@ -7,6 +7,7 @@
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "Sections.nsh"
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
 !include "WinMessages.nsh"
@@ -202,6 +203,7 @@ Section "-PostInstall"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\BuckyOS" "URLInfoAbout" "${PRODUCT_WEB_SITE}"
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\BuckyOS" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\BuckyOS" "NoRepair" 1
+@@COMPLETE_UPDATES@@
 SectionEnd
 
 Section Uninstall
@@ -316,10 +318,14 @@ Section@@SECTION_FLAG@@ "@@NAME@@" @@SECTION_ID@@
 @@BUNDLE_INSTALL@@
 @@SERVICE_INSTALL@@
 @@POST_HOOK@@
-@@COMPLETE_UPDATE@@
   WriteRegStr HKCU "Software\BuckyOS" "InstDir_@@KEY@@" "@@INSTALL_VAR@@"
 SectionEnd
 
+; @@template COMPLETE_SERVICE_UPDATE@@
+  ${If} ${SectionIsSelected} ${@@SECTION_ID@@}
+@@RECORD_HOOK@@
+    Delete "@@INSTALL_VAR@@.offline-pending"
+  ${EndIf}
 ; @@template HOOK@@
   ; Run @@KEY@@ @@STEP@@ hook
   nsExec::ExecToLog '@@COMMAND@@'

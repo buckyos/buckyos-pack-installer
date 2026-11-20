@@ -50,6 +50,9 @@ if ! systemctl start buckyos.service || ! systemctl is-active --quiet buckyos.se
   echo "BuckyOS startup failed. Reinstall this build to complete deployment." >&2
   exit 1
 fi
+updater_dir="$BUCKYOS_ROOT/bin/node-updater"
+target_build="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target_build"])' < "$updater_dir/release.json")"
+"$updater_dir/node_updater" record-install --root "$BUCKYOS_ROOT" --target-build "$target_build"
 rm -f "$BUCKYOS_ROOT.offline-pending"
 
 echo "BuckyOS install success, open http://127.0.0.1:3182/index.html to start, ENJOY!"

@@ -205,6 +205,10 @@ if [ "$started" -ne 0 ] || ! wait_for_node_daemon; then
   exit 1
 fi
 
-if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 ]]; then rm -f "$BUCKYOS_ROOT.offline-pending"; fi
+if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 ]]; then
+  target_build="$(cat "$(dirname "$0")/target-build")"
+  "$REAL_BUCKYOS_ROOT/bin/node-updater/node_updater" record-install --root "$REAL_BUCKYOS_ROOT" --target-build "$target_build"
+  rm -f "$BUCKYOS_ROOT.offline-pending"
+fi
 
 echo "BuckyOS install success, open http://127.0.0.1:3182/index.html to start, ENJOY!"

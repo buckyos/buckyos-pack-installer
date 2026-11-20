@@ -689,7 +689,7 @@ def generate_nsis_script(
         "COMPONENT_VARIABLES", "DIRECTORY_VARIABLES", "DIRECTORY_CONTROLS",
         "BROWSE_CALLBACKS", "DIRECTORY_LEAVE", "COMPONENT_INIT",
         "COMPONENT_SECTIONS", "COMPONENT_DESCRIPTIONS", "UNINSTALL_SHORTCUTS",
-        "UNINSTALL_COMPONENTS",
+        "UNINSTALL_COMPONENTS", "COMPLETE_UPDATES",
     )}
     # The product edition of the service payload (etc/product.json):
     # BuckyOS Desktop Lite runs no container, so its installer checks no Docker.
@@ -756,9 +756,17 @@ def generate_nsis_script(
             REQUIRED_SECTION="  SectionIn RO\n" if not comp.optional else "",
             PAYLOAD_INSTALL=payload_install, BUNDLE_INSTALL=bundle_install,
             SERVICE_INSTALL=(render("DESKTOP_MODE_APPLY", **context) + render("SERVICE_INSTALL", **context)) if comp.system_service else "",
-            COMPLETE_UPDATE=(f'  Delete "{var}.offline-pending"\n' if comp.system_service else ""),
             POST_HOOK=_render_windows_hook(templates, comp, comp_payload, var, "postinstall"),
         ))
+        if comp.system_service:
+            record_hook = render(
+                "HOOK", KEY=comp.key, STEP="record-install", LABEL=f"{label}_record_install",
+                COMMAND=rf'"{var}\bin\node-updater\node_updater.exe" record-install --root "{var}" --target-build "${{PRODUCT_VERSION}}"',
+                ERROR_CODE="70",
+            )
+            blocks["COMPLETE_UPDATES"].append(render(
+                "COMPLETE_SERVICE_UPDATE", **context, SECTION_ID=section_id, RECORD_HOOK=record_hook,
+            ))
         desc = f"Install {comp.name}" + (" (Optional)" if comp.optional else "")
         blocks["COMPONENT_DESCRIPTIONS"].append(
             f'  !insertmacro MUI_DESCRIPTION_TEXT ${{{section_id}}} "{desc}"\n'
