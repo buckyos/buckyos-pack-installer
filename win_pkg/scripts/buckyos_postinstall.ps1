@@ -18,7 +18,10 @@ function Register-NodeKeepalive {
         $scheduler = New-Object -ComObject Schedule.Service
         $scheduler.Connect()
         $registered = $scheduler.GetFolder('\').GetTask($TaskName)
-        $registered.SetSecurityDescriptor($registered.GetSecurityDescriptor(4) + ('(A;;FA;;;{0})' -f $identity.User.Value), 0)
+        # Registering over an existing task keeps its security: add the entry once.
+        $dacl = $registered.GetSecurityDescriptor(4)
+        $entry = '(A;;FA;;;{0})' -f $identity.User.Value
+        if (-not $dacl.Contains($entry)) { $registered.SetSecurityDescriptor($dacl + $entry, 0) }
     }
     Start-ScheduledTask -TaskName $TaskName
     return 'wscript.exe ' + $LoaderArguments
