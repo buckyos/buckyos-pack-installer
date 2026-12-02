@@ -11,6 +11,15 @@ function Register-NodeKeepalive {
     $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument $LoaderArguments
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval ([TimeSpan]::FromMinutes(1))
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    if (-not $identity.IsSystem) {
+        # Stopping BuckyOS disables this task and starting it enables it again. The task
+        # runs as this user with limited rights, so let the user's own unelevated processes
+        # (the client, node_updater) change it as if they had registered it themselves.
+        $scheduler = New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $registered = $scheduler.GetFolder('\').GetTask($TaskName)
+        $registered.SetSecurityDescriptor($registered.GetSecurityDescriptor(4) + ('(A;;FA;;;{0})' -f $identity.User.Value), 0)
+    }
     Start-ScheduledTask -TaskName $TaskName
     return 'wscript.exe ' + $LoaderArguments
 }
