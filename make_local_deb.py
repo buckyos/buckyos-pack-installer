@@ -755,7 +755,7 @@ def verify_pkg(
         dpkg_deb_ok = False
         print("[verify] Warning: dpkg-deb not found, skipping payload inspection")
         if require_ext_tools:
-            failures.append("dpkg-deb is required to verify the ext-core tar")
+            failures.append("dpkg-deb is required to verify the ext-tools tars")
         if require_paios_images:
             failures.append("dpkg-deb is required to verify paios image tarballs")
 
@@ -1061,7 +1061,7 @@ def main(argv: List[str]) -> int:
     p_verify.add_argument("--project", default=str(PROJECT_YAML), help="Path to bucky_project.yaml")
     p_verify.add_argument("--manifest", default=None, help="Path to generated project manifest JSON")
     p_verify.add_argument("--require-paios-images", action="store_true", help="Fail unless bin/paios-images/ carries the manifest and the target-arch image tarballs")
-    p_verify.add_argument("--require-ext-tools", action="store_true", help="Fail unless bin/ext-tools/ carries the manifest and an ext-core tar matching it")
+    p_verify.add_argument("--require-ext-tools", action="store_true", help="Fail unless bin/ext-tools/ carries the manifest and, for every package it pins, a tar matching it")
 
     for name in ("install", "update", "uninstall"):
         p = sub.add_parser(name, help=f"Local filesystem action: {name}")

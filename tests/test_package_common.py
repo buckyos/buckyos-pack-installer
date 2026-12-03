@@ -253,6 +253,41 @@ class PackageCommonTests(unittest.TestCase):
             common.verify_ext_tools(root, failures, required=True)
             self.assertIn("does not match", failures[0])
 
+    def test_verify_ext_tools_checks_every_pinned_package(self) -> None:
+        import hashlib
+
+        def entry(name: str, data: bytes) -> dict:
+            return {"file": name, "size": len(data), "sha256": "sha256:" + hashlib.sha256(data).hexdigest()}
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            directory = root / "opt/buckyos/bin/ext-tools"
+            directory.mkdir(parents=True)
+            tars = {name: f"{name}-1.0.0-linux-x86_64.tar.gz" for name in ("ext-core", "ext-fonts", "ext-llm")}
+            (directory / "ext_tools.json").write_text(json.dumps({
+                "schema": "buckyos.ext-tools/v1",
+                "packages": {name: {"version": "1.0.0", "platforms": {
+                    "linux-x86_64": entry(tar, name.encode()),
+                    "darwin-arm64": entry(tar.replace("linux-x86_64", "darwin-arm64"), b"elsewhere"),
+                }} for name, tar in tars.items()},
+            }), encoding="utf-8")
+            (directory / tars["ext-core"]).write_bytes(b"ext-core")
+            (directory / tars["ext-fonts"]).write_bytes(b"ext-fonts")
+            failures: list[str] = []
+            common.verify_ext_tools(root, failures, required=False)
+            self.assertEqual(failures, [], "a package whose tar is not here is not checked")
+            common.verify_ext_tools(root, failures, required=True)
+            self.assertEqual(failures, ["payload carries no ext-llm tar listed in ext_tools.json"])
+
+            (directory / tars["ext-llm"]).write_bytes(b"ext-llm")
+            failures = []
+            common.verify_ext_tools(root, failures, required=True)
+            self.assertEqual(failures, [])
+
+            (directory / tars["ext-llm"]).write_bytes(b"tampered")
+            common.verify_ext_tools(root, failures, required=False)
+            self.assertEqual(failures, [f"ext-llm tar {tars['ext-llm']} does not match ext_tools.json"])
+
     def test_verify_paios_images(self) -> None:
         import hashlib
 
