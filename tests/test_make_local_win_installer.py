@@ -328,6 +328,18 @@ class WindowsPackagerTests(unittest.TestCase):
             self.assertFalse((dst / "node_daemon_loader.ps1").exists())
             self.assertFalse((dst / "buckyos_postinstall.ps1").exists())
 
+    def test_firewall_rules_cover_the_script_app_deno(self) -> None:
+        deno = '$DenoPath = Join-Path $Root "libexec\\buckyos-tool\\runtime\\deno.exe"'
+        for name, text in (
+            ("setup", winpkg._render_firewall_setup_script()),
+            ("cleanup", winpkg._render_uninstall_cleanup_script([], [])),
+        ):
+            with self.subTest(script=name):
+                self.assertIn(deno, text)
+                self.assertIn("$programs += Get-Item -LiteralPath $DenoPath", text)
+                self.assertIn('$RulePrefix = "BuckyOS Service"', text)
+        self.assertIn('-Group "BuckyOS"', winpkg._render_firewall_setup_script())
+
 
 if __name__ == "__main__":
     unittest.main()

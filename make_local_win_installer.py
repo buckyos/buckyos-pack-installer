@@ -1181,6 +1181,32 @@ def _render_seed_defaults_script(data_paths: List[str]) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _ps_firewall_program_lines() -> List[str]:
+    """PowerShell that sets $programs to the installed programs given inbound firewall rules, and Get-RuleName.
+
+    Everything under bin, plus the Deno node_daemon runs script apps with
+    (node_daemon's NATIVE_DENO_RELATIVE_DIR): it lives outside bin and those
+    apps listen beyond loopback, so without a rule Windows asks about it on
+    the first app start (buckyos#799).
+    """
+    return [
+        '$BinDir = Join-Path $Root "bin"',
+        '$DenoPath = Join-Path $Root "libexec\\buckyos-tool\\runtime\\deno.exe"',
+        '$RulePrefix = "BuckyOS Service"',
+        "",
+        "function Get-RuleName {",
+        "  param([string]$ProgramPath)",
+        "  $relative = $ProgramPath.Substring($Root.Length).TrimStart('\\\\')",
+        '  return "$RulePrefix - $relative"',
+        "}",
+        "",
+        "$programs = @(Get-ChildItem -Path $BinDir -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue | Sort-Object FullName)",
+        "if (Test-Path -LiteralPath $DenoPath -PathType Leaf) {",
+        "  $programs += Get-Item -LiteralPath $DenoPath",
+        "}",
+    ]
+
+
 def _render_firewall_setup_script() -> str:
     """Render the Windows Firewall setup script for installed service executables."""
     lines: List[str] = [
@@ -1191,21 +1217,9 @@ def _render_firewall_setup_script() -> str:
         "",
         "$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path",
         "$Root = Split-Path -Parent $ScriptDir",
-        '$BinDir = Join-Path $Root "bin"',
-        '$RulePrefix = "BuckyOS Service"',
-        "",
-        "function Get-RuleName {",
-        "  param([string]$ProgramPath)",
-        "  $relative = $ProgramPath.Substring($Root.Length).TrimStart('\\\\')",
-        '  return "$RulePrefix - $relative"',
-        "}",
-        "",
-        "if (-not (Test-Path $BinDir)) {",
-        "  exit 0",
-        "}",
+        *_ps_firewall_program_lines(),
         "",
         '$hasNetSecurity = $null -ne (Get-Command New-NetFirewallRule -ErrorAction SilentlyContinue)',
-        "$programs = Get-ChildItem -Path $BinDir -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue | Sort-Object FullName",
         "foreach ($program in $programs) {",
         "  $programPath = $program.FullName",
         "  $ruleName = Get-RuleName -ProgramPath $programPath",
@@ -1233,29 +1247,20 @@ def _render_uninstall_cleanup_script(module_paths: List[str], clean_paths: List[
         "$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path",
         "$Root = Split-Path -Parent $ScriptDir",
         '$DefaultsDir = Join-Path $Root ".buckyos_installer_defaults"',
-        '$BinDir = Join-Path $Root "bin"',
-        '$RulePrefix = "BuckyOS Service"',
         "",
         "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path $DefaultsDir",
         "",
-        "function Get-RuleName {",
-        "  param([string]$ProgramPath)",
-        "  $relative = $ProgramPath.Substring($Root.Length).TrimStart('\\\\')",
-        '  return "$RulePrefix - $relative"',
-        "}",
+        *_ps_firewall_program_lines(),
         "",
-        "if (Test-Path $BinDir) {",
-        '  $hasNetSecurity = $null -ne (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue)',
-        "  $programs = Get-ChildItem -Path $BinDir -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue | Sort-Object FullName",
-        "  foreach ($program in $programs) {",
-        "    $programPath = $program.FullName",
-        "    $ruleName = Get-RuleName -ProgramPath $programPath",
-        "    if ($hasNetSecurity) {",
-        "      Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue | Out-Null",
-        "      continue",
-        "    }",
-        '    & netsh advfirewall firewall delete rule name="$ruleName" program="$programPath" > $null 2>&1',
+        '$hasNetSecurity = $null -ne (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue)',
+        "foreach ($program in $programs) {",
+        "  $programPath = $program.FullName",
+        "  $ruleName = Get-RuleName -ProgramPath $programPath",
+        "  if ($hasNetSecurity) {",
+        "    Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue | Out-Null",
+        "    continue",
         "  }",
+        '  & netsh advfirewall firewall delete rule name="$ruleName" program="$programPath" > $null 2>&1',
         "}",
     ]
     clean_lines = _ps_rm_lines("$Root", clean_paths)
