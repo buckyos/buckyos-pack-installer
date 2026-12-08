@@ -318,7 +318,8 @@ class MakeLocalPkgManifestTests(unittest.TestCase):
         self.assertEqual(
             calls[0],
             [
-                "buckyos-build",
+                make_local_pkg._python_executable(),
+                str(make_local_pkg.SRC_DIR / "buckyos-build.py"),
                 "--app=buckyos",
                 "--target=x86_64-unknown-linux-gnu",
                 f"--timings-dir={root / 'timings' / 'linux' / 'amd64' / 'buckyos'}",
