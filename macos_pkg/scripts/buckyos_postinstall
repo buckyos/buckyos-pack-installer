@@ -9,7 +9,6 @@ REAL_BUCKYOS_ROOT="$(cd "$BUCKYOS_ROOT" 2>/dev/null && pwd -P || printf '%s\n' "
 # TODO): `service register` binds the root to that user and installs the
 # login item, `service start` starts it in the user's GUI session.
 RUNTIME_BIN="${REAL_BUCKYOS_ROOT}/bin/node-daemon/BuckyOS Runtime.app/Contents/MacOS/node_daemon"
-LEGACY_PLIST="/Library/LaunchDaemons/buckyos.service.plist"
 POSTINSTALL_LOG="/private/tmp/buckyos-postinstall.log"
 
 mkdir -p "$(dirname "$POSTINSTALL_LOG")"
@@ -69,9 +68,6 @@ if [[ -f "$SCRIPT_DIR/selected-mode" ]]; then
   if [[ "$SELECTED_EDITION" == lite ]]; then rm -rf "$BUCKYOS_ROOT/bin/paios-images"; fi
 fi
 
-# The root LaunchDaemon of older installs never comes back.
-run_with_timeout 10 launchctl bootout system "$LEGACY_PLIST" >/dev/null 2>&1 || true
-rm -f "$LEGACY_PLIST" >/dev/null 2>&1 || true
 echo "[buckyos] postinstall: install data_paths if missing (overwrite install semantics)"
 
 if [ -d "$DEFAULTS_DIR" ]; then

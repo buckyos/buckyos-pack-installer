@@ -391,6 +391,12 @@ dep_check_@@LABEL@@_done:
     StrCpy $3 "-Silent"
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\offline_update.ps1" -Root "@@INSTALL_VAR@@" -Build "${PRODUCT_VERSION}" -InstallerLog "$InstallerLogPath" $3'
   Pop $0
+  ${If} $0 == 51
+    IfSilent +2 0
+    MessageBox MB_OK|MB_ICONSTOP "Found the pre-release Windows service 'buckyos'. Uninstall the pre-release build completely before installing this release."
+    SetErrorLevel 51
+    Abort
+  ${EndIf}
   ${If} $0 != 0
     FileOpen $1 "$InstallerLogPath" a
     FileSeek $1 0 END

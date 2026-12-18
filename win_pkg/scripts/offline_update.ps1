@@ -19,8 +19,12 @@ function Get-NodeStartupState {
         }
     }
     $task = Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'BuckyOSNodeDaemonKeepAlive' }
-    $service = Get-CimInstance Win32_Service -Filter "Name='buckyos'" -ErrorAction Stop
-    return @{ Task = $task; Login = $login; LoginType = $loginType; RunKey = $runKey; Service = $service }
+    return @{ Task = $task; Login = $login; LoginType = $loginType; RunKey = $runKey }
+}
+
+# Builds before the first official release ran BuckyOS as this Windows service.
+function Test-PreReleaseNodeService {
+    return $null -ne (Get-CimInstance Win32_Service -Filter "Name='buckyos'" -ErrorAction Stop)
 }
 
 function Suspend-NodeStartup {
@@ -31,14 +35,8 @@ function Suspend-NodeStartup {
         Stop-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction Stop
     }
     if ($State.LoginType) { Remove-ItemProperty -LiteralPath $State.RunKey -Name BuckyOSDaemon -ErrorAction Stop }
-    if ($State.Service) {
-        Set-Service -Name buckyos -StartupType Disabled -ErrorAction Stop
-        Stop-Service -Name buckyos -ErrorAction Stop
-        (Get-Service -Name buckyos -ErrorAction Stop).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    }
     $current = Get-NodeStartupState
-    if (($current.Task -and $current.Task.State -ne 'Disabled') -or $current.LoginType -or
-        ($current.Service -and ($current.Service.State -ne 'Stopped' -or $current.Service.StartMode -ne 'Disabled'))) {
+    if (($current.Task -and $current.Task.State -ne 'Disabled') -or $current.LoginType) {
         throw 'BuckyOS startup is still enabled.'
     }
 }
@@ -48,21 +46,9 @@ function Restore-NodeStartup {
     if ($State.LoginType) {
         New-ItemProperty -LiteralPath $State.RunKey -Name BuckyOSDaemon -PropertyType $State.LoginType -Value $State.Login -Force -ErrorAction Stop | Out-Null
     }
-    if ($State.Service) {
-        $start = @{ Auto = 'auto'; Manual = 'demand'; Disabled = 'disabled' }[$State.Service.StartMode]
-        if ($start -eq 'auto' -and $State.Service.DelayedAutoStart) { $start = 'delayed-auto' }
-        if (-not $start) { throw 'Unknown BuckyOS service startup mode.' }
-        if ($State.Service.State -eq 'Running' -and $start -eq 'disabled') {
-            Set-Service -Name buckyos -StartupType Manual -ErrorAction Stop
-            Start-Service -Name buckyos -ErrorAction Stop
-        }
-        & sc.exe config buckyos start= $start | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot restore the BuckyOS service startup mode.' }
-        if ($State.Service.State -eq 'Running' -and $start -ne 'disabled') { Start-Service -Name buckyos -ErrorAction Stop }
-    }
     $taskEnabled = $State.Task -and $State.Task.State -ne 'Disabled'
     if ($taskEnabled) { Enable-ScheduledTask -TaskPath '\' -TaskName $State.Task.TaskName -ErrorAction Stop | Out-Null }
-    if ($WasRunning -and (!$State.Service -or $State.Service.State -ne 'Running')) {
+    if ($WasRunning) {
         if ($taskEnabled) { Start-ScheduledTask -TaskPath '\' -TaskName $State.Task.TaskName -ErrorAction Stop }
         else {
             $daemon = Join-Path $Root 'bin\node-daemon\node_daemon.exe'
@@ -73,6 +59,10 @@ function Restore-NodeStartup {
 # END SHARED NODE STARTUP GUARD
 
 try {
+    if (Test-PreReleaseNodeService) {
+        Write-UpdateDiagnostic "Found the pre-release Windows service 'buckyos'. Uninstall the pre-release build completely before installing this release."
+        exit 51
+    }
     $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $prefix = $Root + '\'
     $pending = $Root + '.offline-pending'
