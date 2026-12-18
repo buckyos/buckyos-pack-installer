@@ -7,7 +7,8 @@ function Register-NodeKeepalive {
     $LoaderArguments = '//B //NoLogo "{0}" "{1}"' -f $Loader, $NodeDaemon
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $logon = if ($identity.IsSystem) { 'ServiceAccount' } else { 'Interactive' }
-    $principal = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType $logon
+    # COMPUTER\user, not the SID: a user named like the computer is otherwise taken for it.
+    $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType $logon
     $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument $LoaderArguments
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval ([TimeSpan]::FromMinutes(1))
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
