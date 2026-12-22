@@ -54,7 +54,6 @@ Var Label
 ; Installer pages
 !insertmacro MUI_PAGE_WELCOME
 @@LICENSE_PAGE@@
-!insertmacro MUI_PAGE_COMPONENTS
 Page custom DirectoryPageCreate DirectoryPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -182,11 +181,6 @@ FunctionEnd
 
 @@LAUNCH_FUNCTION@@
 @@COMPONENT_SECTIONS@@
-; Section descriptions
-!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-@@COMPONENT_DESCRIPTIONS@@
-!insertmacro MUI_FUNCTION_DESCRIPTION_END
-
 Section "-PostInstall"
   ; Write registry keys
   WriteRegStr HKCU "Software\BuckyOS" "Version" "${PRODUCT_VERSION}"
@@ -428,19 +422,11 @@ interactive_port_busy:
   SetOutPath "$PLUGINSDIR\desktop-mode"
   File /oname=install_mode.ps1 "@@SCRIPTS_PATH@@\install_mode.ps1"
   File /oname=offline_mode.ps1 "@@SCRIPTS_PATH@@\offline_mode.ps1"
-  File /oname=full.json "@@PAYLOAD_PATH@@\etc\product-profiles\full.json"
-  File /oname=lite.json "@@PAYLOAD_PATH@@\etc\product-profiles\lite.json"
-  StrCpy $2 ""
+  File /oname=product.json "@@PAYLOAD_PATH@@\etc\product.json"
   StrCpy $3 ""
-  ${GetParameters} $0
-  ClearErrors
-  ${GetOptions} $0 "/LITE" $1
-  ${IfNot} ${Errors}
-    StrCpy $2 "-Lite"
-  ${EndIf}
   IfSilent 0 +2
     StrCpy $3 "-Silent"
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\desktop-mode\offline_mode.ps1" -Action Select -Root "@@INSTALL_VAR@@" -Profiles "$PLUGINSDIR\desktop-mode" -State "$PLUGINSDIR\desktop-mode\state.json" $2 $3'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\desktop-mode\offline_mode.ps1" -Action Select -Root "@@INSTALL_VAR@@" -State "$PLUGINSDIR\desktop-mode\state.json" $3'
   Pop $0
   ${If} $0 != 0
     SetErrorLevel 21
@@ -450,7 +436,7 @@ interactive_port_busy:
   StrCpy $3 ""
   IfSilent 0 +2
     StrCpy $3 "-Silent"
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "@@INSTALL_VAR@@\scripts\offline_mode.ps1" -Action Apply -Root "@@INSTALL_VAR@@" -Profiles "@@INSTALL_VAR@@\etc\product-profiles" -State "$PLUGINSDIR\desktop-mode\state.json" $3'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "@@INSTALL_VAR@@\scripts\offline_mode.ps1" -Action Apply -Root "@@INSTALL_VAR@@" -State "$PLUGINSDIR\desktop-mode\state.json" $3'
   Pop $0
   ${If} $0 != 0
     SetErrorLevel 21

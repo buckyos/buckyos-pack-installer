@@ -19,6 +19,10 @@ import package_analyzer
 
 class PackageAnalyzerTests(unittest.TestCase):
     def test_infer_old_and_new_package_names(self) -> None:
+        for edition in ("lite", "standard"):
+            for os_name, suffix in (("macos", "pkg"), ("windows", "exe")):
+                parsed = package_analyzer.infer_from_filename(Path(f"buckyos-{edition}-{os_name}-amd64-0.7.1.{suffix}"))
+                self.assertEqual((parsed["platform"], parsed["edition"]), (os_name, edition))
         self.assertEqual(
             package_analyzer.infer_from_filename(Path("buckyos-linux-arm64-0.6.0+build260529.deb")),
             {

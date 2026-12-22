@@ -46,6 +46,14 @@ manifest 会固化：
 - macOS / Linux 默认 `/opt/buckyosci`
 - Windows 默认 `C:\opt\buckyosci`
 
+## 桌面离线版型
+
+Windows 和 macOS 的 `build-pkg` 接受 `--edition lite` 或 `--edition standard`，默认 Standard。
+两次构建可以共用同一个已准备好的发布目录。脚本分别将 `etc/product-profiles/lite.json` 或
+`etc/product-profiles/full.json` 写入包内的 `etc/product.json`。Lite 不复制 `bin/paios-images/`，
+Standard 要求镜像清单和对应架构的归档。两个版本都包含原生 ext-tools，同时安装 App 和 Service。
+安装程序根据包内配置校验现有版型，跨版覆盖会停止。
+
 ## Platform Commands
 
 macOS:

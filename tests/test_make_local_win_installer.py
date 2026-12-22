@@ -276,7 +276,7 @@ class WindowsPackagerTests(unittest.TestCase):
         full edition still checks it."""
         lite = {"edition": "lite", "capabilities": {"container": False}}
         for profile, expect_docker, expect_name in (
-            (None, True, "buckyos-windows-amd64-0.7.0+test.exe"),
+            (None, True, "buckyos-standard-windows-amd64-0.7.0+test.exe"),
             (lite, False, "buckyos-lite-windows-amd64-0.7.0+test.exe"),
         ):
             with tempfile.TemporaryDirectory() as td:
@@ -309,6 +309,9 @@ class WindowsPackagerTests(unittest.TestCase):
                 script = out_path.read_text(encoding="utf-8-sig")
                 self.assertIn("offline_mode.ps1", script)
                 self.assertIn("-Action Select", script)
+                self.assertNotIn("/LITE", script)
+                self.assertNotIn("MUI_PAGE_COMPONENTS", script)
+                self.assertIn("File /oname=product.json", script)
                 self.assertNotIn("Function CheckDockerDesktopForUser", script)
                 self.assertIn("-Action Apply", script)
                 self.assertIn(f'OutFile "{expect_name}"', script)

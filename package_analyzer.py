@@ -460,18 +460,18 @@ def infer_from_filename(path: Path) -> dict[str, Any]:
             "linux",
         ),
         (
-            re.compile(r"^(?P<project>buckyos)-(?:macos|apple)-(?P<arch>amd64|arm64|aarch64)-(?P<version>.+)\.pkg$"),
+            re.compile(r"^(?P<project>buckyos)-(?:(?P<edition>lite|standard)-)?(?:macos|apple)-(?P<arch>amd64|arm64|aarch64)-(?P<version>.+)\.pkg$"),
             "macos",
         ),
         (
-            re.compile(r"^(?P<project>buckyos)-(?:windows|win)-(?P<arch>amd64|arm64|aarch64)-(?P<version>.+)\.exe$"),
+            re.compile(r"^(?P<project>buckyos)-(?:(?P<edition>lite|standard)-)?(?:windows|win)-(?P<arch>amd64|arm64|aarch64)-(?P<version>.+)\.exe$"),
             "windows",
         ),
     ]
     for regex, platform_name in patterns:
         match = regex.match(name)
         if match:
-            out = match.groupdict()
+            out = {key: value for key, value in match.groupdict().items() if value is not None}
             out["platform"] = platform_name
             out["format"] = out.get("format") or suffix
             return out

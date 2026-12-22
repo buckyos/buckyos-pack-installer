@@ -148,90 +148,24 @@ function Start-DesktopDocker {
     return ''
 }
 
-function Get-DesktopWslPreparation {
-    if ([int](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).BuildNumber -lt 19041) { throw 'This Windows build does not support automatic WSL setup.' }
-    # DefaultVersion is separate from the installed WSL software version.
-    $defaultVersion = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -Name DefaultVersion -ErrorAction SilentlyContinue).DefaultVersion
-    $wsl1Distros = @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
-        Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath -Name Version -ErrorAction SilentlyContinue).Version -eq 1 })
-    if ($null -eq $defaultVersion -and $wsl1Distros.Count) { $defaultVersion = 1 }
-    $vmp = Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -ErrorAction Stop
-    $boot = Invoke-DesktopCommand 'bcdedit.exe' @('/enum', '{current}')
-    if ($boot.Code -ne 0) { throw 'Cannot determine the Windows hypervisor boot setting.' }
-    if ($boot.Output -match '(?im)hypervisorlaunchtype\s+Off' -or
-        (($defaultVersion -eq 1 -or $wsl1Distros.Count) -and $vmp.State -ne 'Enabled')) { throw 'Existing WSL 1 / disabled hypervisor settings are preserved.' }
-    $cpu = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
-    if (-not (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).HypervisorPresent -and
-        @($cpu | Where-Object { -not $_.VirtualizationFirmwareEnabled -or -not $_.SecondLevelAddressTranslationExtensions }).Count) {
-        throw 'Hardware virtualization is unavailable.'
-    }
-    $wsl = Find-DesktopProgram 'wsl.exe'
-    $installed = $false
-    if ($wsl) { $installed = (Invoke-DesktopCommand $wsl @('--version')).Code -eq 0 }
-    return @{ Installed = $installed; Command = $wsl; DefaultVersion = $defaultVersion; Reboot = ($vmp.State -eq 'EnablePending') }
-}
-
-function Install-DesktopWsl {
-    param($Preparation)
-    if ($Preparation.Reboot) { return 'reboot' }
-    $file = $Preparation.Command
-    if (-not $file) { $file = Join-Path $env:SystemRoot 'System32/wsl.exe' }
-    $arguments = if ($Preparation.Installed) { @('--update', '--web-download') } else { @('--install', '--no-distribution', '--web-download', '--no-launch') }
-    try { $r = Invoke-DesktopCommand $file $arguments 1800 }
-    finally {
-        # Even an inbox-to-Store WSL migration must retain the user's default.
-        if ($Preparation.DefaultVersion -in 1, 2) {
-            Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -Name DefaultVersion -Value ([int]$Preparation.DefaultVersion) -Type DWord
-        }
-    }
-    if ($r.Code -in 3010, 1641 -or (Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform).State -eq 'EnablePending') { return 'reboot' }
-    if ($r.Code -ne 0) { throw "WSL preparation failed (exit $($r.Code)): $($r.Output) $($r.Error)" }
-    return 'ready'
-}
-
 function Select-DesktopMode {
-    param([string]$Root, [switch]$Lite, [switch]$Silent, [switch]$Stage, [switch]$Offline, [switch]$Resumed)
-    $old = Get-DesktopInstalledEdition $Root
-    if ($old -eq 'full' -and $Lite) { throw '--lite conflicts with the existing Full installation; mode conversion is not supported.' }
-    if ($old -eq 'lite' -or $Lite) { return @{ Edition = 'lite'; Backend = '' } }
-    if ($Stage) { return @{ Edition = 'full'; Backend = '' } }
+    param([string]$Root, [Parameter(Mandatory)][ValidateSet('full','lite')][string]$Edition, [switch]$Silent)
+    $pending = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '.offline-pending'
+    if (Test-Path -LiteralPath $pending) {
+        $previous = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
+        if ($previous.profile -cne $Edition) { throw 'Resume with the same offline edition.' }
+    } else {
+        $old = Get-DesktopInstalledEdition $Root
+        if ($old -and $old -cne $Edition) { throw 'Use the same edition as the existing installation (Lite or Standard).' }
+    }
+    if ($Edition -ceq 'lite') { return @{ Edition = 'lite'; Backend = '' } }
     $preferred = ''
     $backendFile = Join-Path $Root 'etc/container-runtime'
     if (Test-Path -LiteralPath $backendFile) { $preferred = (Get-Content -LiteralPath $backendFile -Raw).Trim() }
     $backend = Get-DesktopContainerBackend $preferred -Diagnostics
-    if ($backend) { return @{ Edition = 'full'; Backend = $backend } }
-    $fullUnavailable = 'Full container dependencies are unavailable. Existing Full installation is preserved. Start Docker Desktop or enable WSLC, then run this installer again.'
-    if ($Silent) {
-        $script:InstallerExitCode = 21
-        if ($old -eq 'full') { throw [OperationCanceledException]::new($fullUnavailable) }
-        throw 'Full requires a usable WSLC or Docker Linux engine. Silent installation does not prepare dependencies or fall back to Lite.'
-    }
-    $backend = Start-DesktopDocker
-    if ($backend) { return @{ Edition = 'full'; Backend = $backend } }
-    if (-not $Offline -and -not $Resumed) {
-        try { $prep = Get-DesktopWslPreparation } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $prep = $null }
-        if ($prep) {
-            Write-Host 'WSLC can run Full containers without Docker Desktop. Updating WSL enables WSLC.'
-            if ($old -eq 'full') { Write-Host 'Choose N to stop installation and preserve the existing Full installation.' }
-            else { Write-Host 'Choose N to continue to the Lite option.' }
-        }
-        if ($prep -and (Read-Host 'Automatically install/update WSL for WSLC? [y/N]') -match '^(?i:y|yes)$') {
-            try {
-                Write-Host 'Preparing WSL/WSLC. This may take several minutes.'
-                if ((Install-DesktopWsl $prep) -eq 'reboot') { return @{ Edition = 'full'; Backend = ''; Reboot = $true } }
-                $backend = Get-DesktopContainerBackend -Diagnostics
-                if ($backend) { return @{ Edition = 'full'; Backend = $backend } }
-            } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
-        }
-    }
-    Write-Host 'You can exit, install and start Docker Desktop yourself, then run this installer again.' -ForegroundColor Yellow
-    if ($old -eq 'full') {
-        $script:InstallerExitCode = 21
-        throw [OperationCanceledException]::new($fullUnavailable)
-    }
-    Write-Host 'Lite disables containers and user service apps, supports static web and bundled script apps, and runs at most one Agent.'
-    if ((Read-Host 'Install Lite? [y/N]') -notmatch '^(?i:y|yes)$') { throw 'Installation cancelled.' }
-    return @{ Edition = 'lite'; Backend = '' }
+    if (-not $backend -and -not $Silent) { $backend = Start-DesktopDocker }
+    if (-not $backend) { throw 'Standard requires WSLC or a working Docker Linux engine. Start the engine and run this package again.' }
+    return @{ Edition = 'full'; Backend = $backend }
 }
 
 function Set-DesktopMode {

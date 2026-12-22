@@ -58,16 +58,6 @@ wait_for_node_daemon() {
   return 1
 }
 
-# Offline pkg preinstall records the selected mode before pkg copies files.
-SCRIPT_DIR="${0:A:h}"
-if [[ -f "$SCRIPT_DIR/selected-mode" ]]; then
-  SELECTED_EDITION="$(cat "$SCRIPT_DIR/selected-mode")"
-  case "$SELECTED_EDITION" in full|lite) ;; *) exit 1 ;; esac
-  mkdir -p "$BUCKYOS_ROOT/etc"
-  cp -p "$SCRIPT_DIR/profiles/$SELECTED_EDITION.json" "$BUCKYOS_ROOT/etc/product.json"
-  if [[ "$SELECTED_EDITION" == lite ]]; then rm -rf "$BUCKYOS_ROOT/bin/paios-images"; fi
-fi
-
 echo "[buckyos] postinstall: install data_paths if missing (overwrite install semantics)"
 
 if [ -d "$DEFAULTS_DIR" ]; then

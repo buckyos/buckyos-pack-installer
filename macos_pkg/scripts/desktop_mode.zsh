@@ -39,36 +39,17 @@ desktop_docker_ready() {
   [[ "$info" == linux ]]
 }
 
-desktop_confirm_lite() {
-  local answer user
-  local message='Lite disables containers and user service apps, supports static web and bundled script apps, and runs at most one Agent. Install Lite?'
-  if [[ -t 0 ]] || [[ -e /dev/tty && "${BUCKYOS_ONLINE_INSTALL:-0}" == 1 ]]; then
-    print -r -- "$message [y/N]" >/dev/tty || return 1
-    IFS= read -r answer </dev/tty || return 1
-    [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]]
-  else
-    user="$(desktop_user)" || return 1
-    desktop_as_user /usr/bin/osascript -e 'display dialog "'"$message"'" buttons {"Cancel", "Install Lite"} default button "Cancel" with title "BuckyOS"' >/dev/null 2>&1
-  fi
-}
-
 desktop_select_mode() {
-  local root="$1" silent="$2" lite="$3" stage="$4" old=''
-  if [[ -L "$root/etc/product.json" ]]; then print -u2 'Installed profile must not be a link.'; return 1; fi
-  if [[ -f "$root/etc/product.json" ]]; then
+  local root="$1" edition="$2" old=''
+  if [[ -e "$root.offline-pending" ]]; then
+    old="$(/usr/bin/plutil -extract profile raw -o - "$root.offline-pending")" || return 1
+    [[ "$old" == "$edition" ]] || return 1
+  elif [[ -L "$root/etc/product.json" ]]; then
+    return 1
+  elif [[ -f "$root/etc/product.json" ]]; then
     old="$(desktop_profile_edition "$root/etc/product.json")" || return 1
-  elif [[ -e "$root/bin/node-daemon" || ( -f "$root/etc/node_identity.json" && ! -f "$root/.online-uninstalled.json" ) || -f "$root/.online-installed-version" ]]; then old=full
+  elif [[ -e "$root/bin/node-daemon" || ( -f "$root/etc/node_identity.json" && ! -f "$root/.online-uninstalled.json" ) || -f "$root/.online-installed-version" ]]; then
+    old=full
   fi
-  if [[ "$old" == full && "$lite" == 1 ]]; then print -u2 '--lite conflicts with existing Full; mode conversion is not supported.'; return 1; fi
-  if [[ "$old" == lite || "$lite" == 1 ]]; then print lite; return; fi
-  if [[ "$stage" == 1 ]]; then print full; return; fi
-  if desktop_docker_ready; then print full; return; fi
-  print -u2 'A Docker Linux engine accessible to the desktop user is unavailable. Automatic Docker setup on macOS is not supported.'
-  if [[ "$silent" == 1 || "$old" == full ]]; then return 1; fi
-  desktop_confirm_lite || return 1
-  print lite
+  [[ -z "$old" || "$old" == "$edition" ]]
 }
-
-if [[ "${ZSH_EVAL_CONTEXT}" == toplevel ]]; then
-  desktop_select_mode "$@"
-fi

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import base64
 import gzip
 import hashlib
@@ -83,8 +84,9 @@ def package_filename(
     *, platform_key: str, architecture: str, version: str, package_format: str, edition: str = "full"
 ) -> str:
     arch = canonical_arch(architecture)
-    # BuckyOS Desktop Lite is its own package: buckyos-lite-<platform>-...
     product = "buckyos" if edition == "full" else f"buckyos-{edition}"
+    if platform_key in ("windows", "macos") and edition == "full":
+        product = "buckyos-standard"
     if platform_key == "windows" and package_format == "exe":
         return f"{product}-windows-{arch}-{version}.exe"
     if platform_key == "macos" and package_format == "pkg":
@@ -110,21 +112,57 @@ def staged_product_edition(staged_root: Path) -> str:
     return str(staged_product_profile(staged_root)["edition"])
 
 
-def stage_desktop_profiles(source: Path, destination: Path) -> None:
-    """Carry both release profiles through explicit-module staging."""
-    if staged_product_edition(source) != "full":
-        raise ValueError("unified offline installers require a Full stage with PAIOS images; choose Lite at installation time")
-    profiles = source / "etc" / "product-profiles"
-    if not profiles.is_dir():
-        raise FileNotFoundError(f"unified desktop payload has no profiles: {profiles}")
-    for edition in ("full", "lite"):
-        profile = json_load_file(profiles / f"{edition}.json")
-        if profile.get("schema_version") != 1 or profile.get("edition") != edition:
-            raise ValueError(f"invalid desktop profile: {edition}")
+def desktop_title(edition: str) -> str:
+    return {"lite": "BuckyOS Lite", "full": "BuckyOS Standard"}[edition]
+
+
+def desktop_components(components):
+    """Both desktop packages install the service and the app together."""
+    if not {"buckyos", "BuckyOSApp"}.issubset(c.key for c in components):
+        raise ValueError("Desktop packages require buckyos and BuckyOSApp")
+    return [replace(c, optional=False, default_selected=True) for c in components]
+
+
+def desktop_layout(layout, edition: str):
+    if edition == "lite":
+        return replace(layout, module_paths=[p for p in layout.module_paths
+                                            if normalize_item_relpath(p.replace("\\", "/")) != "bin/paios-images"])
+    return layout
+
+
+def stage_desktop_profiles(source: Path, destination: Path, edition: str) -> None:
+    """Pin the product at build time without modifying the shared signed stage."""
+    if edition not in ("full", "lite"):
+        raise ValueError(f"unknown desktop edition: {edition}")
+    path = source / "etc" / "product-profiles" / f"{edition}.json"
+    profile = json_load_file(path)
+    if (profile.get("schema_version") != 1 or profile.get("edition") != edition
+            or profile.get("capabilities", {}).get("container") is not (edition == "full")):
+        raise ValueError(f"invalid desktop profile: {edition}")
+    images = destination / "bin/paios-images"
+    if edition == "lite" and images.exists():
+        raise ValueError("Lite package must not carry PAIOS images")
+    if edition == "full" and not (images / PAIOS_IMAGES_MANIFEST).is_file():
+        raise ValueError("Standard package requires PAIOS images")
     target = destination / "etc"
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(profiles, target / "product-profiles", dirs_exist_ok=True)
-    shutil.copy2(source / "etc" / "product.json", target / "product.json")
+    shutil.copy2(path, target / "product.json")
+
+
+def verify_desktop_product(root: Path, package: Path, failures: list[str]) -> None:
+    if not package.name.startswith(("buckyos-lite-", "buckyos-standard-")):
+        return  # Historical unified installers.
+    standard = package.name.startswith("buckyos-standard-")
+    products = [p for p in root.rglob("product.json") if p.parent.name == "etc"]
+    if not products:
+        failures.append("Missing desktop product.json")
+    for path in products:
+        product = json_load_file(path)
+        if (product.get("edition") != ("full" if standard else "lite")
+                or product.get("capabilities", {}).get("container") is not standard):
+            failures.append(f"Wrong edition in {path}")
+    if not standard and (any(root.rglob("paios-images")) or any(root.rglob(PAIOS_IMAGES_MANIFEST))):
+        failures.append("Lite package must not carry PAIOS images")
 
 
 def manifest_install_project(manifest_path: Path, project_key: str) -> dict[str, Any]:

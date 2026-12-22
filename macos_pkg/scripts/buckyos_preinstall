@@ -39,17 +39,14 @@ fail_with() {
 for old in "$BUCKYOS_ROOT/bin/node-daemon/node_daemon" /Library/LaunchDaemons/buckyos.service.plist /Library/LaunchAgents/buckyos.service.plist; do
   [[ ! -e "$old" && ! -L "$old" ]] || fail_with "Found $old. $PRE_RELEASE_HINT"
 done
-if [[ "${BUCKYOS_ONLINE_INSTALL:-0}" != 1 && -e "$BUCKYOS_ROOT.offline-pending" ]]; then
-  pending_profile="$(/usr/bin/plutil -extract profile raw -o - "$BUCKYOS_ROOT.offline-pending")"
-  [[ "$(desktop_profile_edition "$SCRIPT_DIR/profiles/$pending_profile.json")" == "$pending_profile" ]] || exit 1
-  SELECTED_EDITION="$pending_profile"
-  print -r -- "$SELECTED_EDITION" > "$SCRIPT_DIR/selected-mode"
-elif [[ -n "${BUCKYOS_SELECTED_EDITION:-}" ]]; then
-  SELECTED_EDITION="$BUCKYOS_SELECTED_EDITION"
+if [[ -f "$SCRIPT_DIR/desktop_mode.zsh" ]]; then
+  SELECTED_EDITION="$(desktop_profile_edition "$SCRIPT_DIR/product.json")" || fail_with 'Invalid package edition.'
+  desktop_select_mode "$BUCKYOS_ROOT" "$SELECTED_EDITION" || fail_with 'Use the same edition as the installed or pending package (Lite or Standard).'
+  if [[ "$SELECTED_EDITION" == full ]]; then
+    desktop_docker_ready || fail_with 'Standard requires a working Docker Linux engine for the desktop user. Start Docker and rerun this package.'
+  fi
 else
-  SELECTED_EDITION="$(desktop_select_mode "$BUCKYOS_ROOT" "${BUCKYOS_INSTALL_SILENT:-0}" "${BUCKYOS_INSTALL_LITE:-0}" 0)" || exit 1
-  [[ "$(desktop_profile_edition "$SCRIPT_DIR/profiles/$SELECTED_EDITION.json")" == "$SELECTED_EDITION" ]] || exit 1
-  print -r -- "$SELECTED_EDITION" > "$SCRIPT_DIR/selected-mode"
+  SELECTED_EDITION="${BUCKYOS_SELECTED_EDITION:?Missing online edition}"
 fi
 case "$SELECTED_EDITION" in full) PRODUCT_RUNS_CONTAINERS=1 ;; lite) PRODUCT_RUNS_CONTAINERS=0 ;; *) exit 1 ;; esac
 

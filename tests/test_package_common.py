@@ -71,7 +71,7 @@ class PackageCommonTests(unittest.TestCase):
                 version="0.6.0+build260528",
                 package_format="pkg",
             ),
-            "buckyos-macos-arm64-0.6.0+build260528.pkg",
+            "buckyos-standard-macos-arm64-0.6.0+build260528.pkg",
         )
 
     def test_manifest_helpers(self) -> None:

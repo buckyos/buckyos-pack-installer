@@ -699,7 +699,7 @@ def generate_nsis_script(
     blocks: Dict[str, List[str]] = {key: [] for key in (
         "COMPONENT_VARIABLES", "DIRECTORY_VARIABLES", "DIRECTORY_CONTROLS",
         "BROWSE_CALLBACKS", "DIRECTORY_LEAVE", "COMPONENT_INIT",
-        "COMPONENT_SECTIONS", "COMPONENT_DESCRIPTIONS", "UNINSTALL_SHORTCUTS",
+        "COMPONENT_SECTIONS", "UNINSTALL_SHORTCUTS",
         "UNINSTALL_COMPONENTS", "COMPLETE_UPDATES",
     )}
     # The product edition of the service payload (etc/product.json):
@@ -736,8 +736,6 @@ def generate_nsis_script(
                 vc_section = "VCREDIST_CHECK_BUNDLED" if has_vcredist else "VCREDIST_CHECK_MISSING"
                 product = common.staged_product_profile(comp_payload)
                 edition = str(product["edition"])
-                # The incoming payload is unified. Installed edition and the
-                # explicit /LITE option are resolved at install time.
                 service_prerequisites = render(
                     "SERVICE_PREREQUISITES", LABEL=label, INSTALL_VAR=var, PAYLOAD_PATH=str(comp_payload),
                     SCRIPTS_PATH=str(WIN_PKG_PROJECT_DIR / "scripts"),
@@ -778,10 +776,6 @@ def generate_nsis_script(
             blocks["COMPLETE_UPDATES"].append(render(
                 "COMPLETE_SERVICE_UPDATE", **context, SECTION_ID=section_id, RECORD_HOOK=record_hook,
             ))
-        desc = f"Install {comp.name}" + (" (Optional)" if comp.optional else "")
-        blocks["COMPONENT_DESCRIPTIONS"].append(
-            f'  !insertmacro MUI_DESCRIPTION_TEXT ${{{section_id}}} "{desc}"\n'
-        )
         blocks["UNINSTALL_COMPONENTS"].append(render(
             "UNINSTALL_COMPONENTS", **context,
             PREUNINSTALL_HOOK=_render_windows_hook(templates, comp, comp_payload, var, "preuninstall"),
@@ -842,6 +836,7 @@ def build_win_installer(
     app_publish_dir: Path,
     out_dir: Path,
     dry_run: bool = False,
+    edition: str = "full",
 ) -> Path:
     """Build the Windows NSIS installer."""
 
@@ -851,6 +846,7 @@ def build_win_installer(
         else load_win_pkg_components(project_yaml_path)
     )
     
+    components = common.desktop_components(components)
     work_dir = TMP_INSTALL_DIR / "distbuild"
     payload_dir = work_dir / "payload"
     nsi_file = work_dir / "installer.nsi"
@@ -907,9 +903,9 @@ def build_win_installer(
                 manifest_path=manifest_path,
                 target_override=comp.default_target,
             )
-            _stage_buckyos_app_root(src_root=src, dst_root=comp_payload, layout=layout)
+            _stage_buckyos_app_root(src_root=src, dst_root=comp_payload, layout=common.desktop_layout(layout, edition))
             if comp.system_service:
-                common.stage_desktop_profiles(src, comp_payload)
+                common.stage_desktop_profiles(src, comp_payload, edition)
                 common.stage_updater_record(comp_payload, "windows", architecture, version)
             
             if comp.system_service:
@@ -926,7 +922,7 @@ def build_win_installer(
             platform_key="windows",
             architecture=architecture,
             version=version,
-            package_format="exe",
+            package_format="exe", edition=edition,
         )
         print(f"[dry-run] Would compile installer to: {out_dir / out_name}")
         return out_dir / out_name
@@ -940,7 +936,7 @@ def build_win_installer(
             work_dir / "license.rtf",
         )
     generate_nsis_script(
-        title="BuckyOS",
+        title=common.desktop_title(edition),
         version=version,
         architecture=architecture,
         components=components,
@@ -1052,7 +1048,7 @@ def verify_pkg(
     if not sz_cmd:
         print("[verify] Warning: 7-Zip not found, skipping archive inspection")
         print("[verify] Install 7-Zip from https://www.7-zip.org/ for full verification")
-        if require_paios_images:
+        if require_paios_images or pkg_path.name.startswith(("buckyos-lite-", "buckyos-standard-")):
             failures.append("7-Zip is required to verify paios image tarballs")
         if require_ext_tools:
             failures.append("7-Zip is required to verify the ext-tools tars")
@@ -1069,11 +1065,12 @@ def verify_pkg(
             if result.returncode != 0:
                 failures.append(f"Failed to extract installer: {result.stderr.decode()}")
             else:
+                common.verify_desktop_product(extract_dir, pkg_path, failures)
                 common.verify_paios_images(
                     extract_dir,
                     common.package_arch_from_name(pkg_path.name),
                     failures,
-                    required=require_paios_images,
+                    required=require_paios_images or pkg_path.name.startswith("buckyos-standard-"),
                 )
                 common.verify_ext_tools(extract_dir, failures, required=require_ext_tools)
                 extracted_basenames = {
@@ -1353,6 +1350,7 @@ def main(argv: List[str]) -> int:
         default=str(Path.cwd() / "publish"),
         help='Output directory for the final .exe (default: "./publish")'
     )
+    p_build.add_argument("--edition", choices=("lite", "standard"), default="standard")
     p_build.add_argument("--dry-run", action="store_true", help="Preview build without executing NSIS")
     
     # verify command
@@ -1383,6 +1381,7 @@ def main(argv: List[str]) -> int:
             app_publish_dir=Path(args.app_publish_dir),
             out_dir=Path(args.out_dir),
             dry_run=bool(args.dry_run),
+            edition="lite" if args.edition == "lite" else "full",
         )
         print(f"Installer built: {out_exe}")
         return 0

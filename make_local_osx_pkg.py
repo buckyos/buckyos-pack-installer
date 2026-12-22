@@ -2,7 +2,7 @@
 Local macOS pkg builder + local installer helper.
 
 This script supports:
-- build-pkg: build a macOS .pkg (distribution with component choices)
+- build-pkg: build a macOS .pkg (distribution with App and Service)
 - install:   clean + install_data + update (fresh install)
 - update:    update only (overwrite modules, keep existing data_paths)
 - uninstall: remove module paths + clean_paths
@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -427,15 +426,13 @@ def _write_distribution_xml(
     out_path: Path,
 ) -> None:
     # components: (component, pkg_identifier, pkg_filename)
-    # Build a simple Distribution XML with a customization screen.
+    # Build a simple Distribution XML with fixed components.
     lines: List[str] = []
     lines.append('<?xml version="1.0" encoding="utf-8"?>')
     lines.append('<installer-gui-script minSpecVersion="2">')
     lines.append(f"  <title>{_xml_escape(title)}</title>")
-    lines.append('  <options customize="always" />')
+    lines.append('  <options customize="never" />')
     lines.append(f'  <volume-check><allowed-os-versions><os-version min="{MACOS_MIN_VERSION}" /></allowed-os-versions></volume-check>')
-    # Docker availability is checked by buckyos_preinstall, so BuckyOSApp-only
-    # installs are not blocked by a global Distribution check.
 
     # Optional HTML screens (if present in resources).
     for tag, filename in (("welcome", "welcome.html"), ("license", "license.html"), ("conclusion", "conclusion.html")):
@@ -481,6 +478,7 @@ def build_macos_distribution_pkg(
     app_publish_dir: Path,
     out_dir: Path,
     dry_run: bool = False,
+    edition: str = "full",
 ) -> Path:
     components = (
         load_macos_pkg_components_from_manifest(manifest_path)
@@ -488,6 +486,7 @@ def build_macos_distribution_pkg(
         else load_macos_pkg_components(project_yaml_path)
     )
 
+    components = common.desktop_components(components)
     work_dir = TMP_INSTALL_DIR / "distbuild"
     roots_dir = work_dir / "roots"
     pkgs_dir = work_dir / "pkgs"
@@ -506,7 +505,6 @@ def build_macos_distribution_pkg(
         pkgs_dir.mkdir(parents=True, exist_ok=True)
 
     base_identifier = "ai.buckyos"
-    edition = "full"
 
     built: List[Tuple[PublishComponent, str, str]] = []
     for comp in components:
@@ -539,9 +537,9 @@ def build_macos_distribution_pkg(
                     manifest_path=manifest_path,
                     target_override=str(target),
                 )
-                _stage_buckyos_app_root(src_root=src, dst_root=dst, layout=layout)
+                _stage_buckyos_app_root(src_root=src, dst_root=dst, layout=common.desktop_layout(layout, edition))
                 if comp.key == "buckyos":
-                    common.stage_desktop_profiles(src, dst)
+                    common.stage_desktop_profiles(src, dst, edition)
                     common.stage_updater_record(dst, "macos", architecture, version)
             else:
                 if src.is_dir():
@@ -590,13 +588,7 @@ def build_macos_distribution_pkg(
                     (scripts_dir / "target-build").write_text(version + "\n")
                     (scripts_dir / "node_updater").chmod(0o755)
                     shutil.copy2(templates_dir / "desktop_mode.zsh", scripts_dir / "desktop_mode.zsh")
-                    shutil.copytree(src / "etc" / "product-profiles", scripts_dir / "profiles", dirs_exist_ok=True)
-                # The scripts read the package's product edition (preinstall:
-                # BuckyOS Desktop Lite needs no Docker).
-                product = src / "etc" / "product.json"
-                if comp.kind == "app" and product.is_file():
-                    shutil.copy2(product, scripts_dir / "product.json")
-                    edition = common.staged_product_edition(src)
+                    shutil.copy2(dst / "etc/product.json", scripts_dir / "product.json")
                 cmd = cmd[:-1] + ["--scripts", str(scripts_dir)] + cmd[-1:]
 
         _run(cmd, dry_run=dry_run)
@@ -605,7 +597,7 @@ def build_macos_distribution_pkg(
     if not dry_run:
         # Do not auto-generate/overwrite project HTML resources here.
         _write_distribution_xml(
-            title="BuckyOS",
+            title=common.desktop_title(edition),
             version=version,
             components=built,
             resources_dir=resources_dir,
@@ -670,15 +662,6 @@ def _pkgutil_flatten(pkg_dir: Path, out_pkg_path: Path) -> None:
     if out_pkg_path.exists():
         out_pkg_path.unlink(missing_ok=True)
     subprocess.run(["pkgutil", "--flatten", str(pkg_dir), str(out_pkg_path)], check=True)
-
-
-def _host_arch() -> str:
-    m = (platform.machine() or "").lower()
-    if m in ("amd64",):
-        return "x86_64"
-    if m in ("aarch64",):
-        return "arm64"
-    return m or "unknown"
 
 
 def _is_macho_candidate(rel_path: str, p: Path) -> bool:
@@ -759,7 +742,7 @@ def verify_pkg(
     - Per-component scripts are attached iff templates exist in publish/macos_pkg/scripts/
     - buckyos payload contains data_paths under .buckyos_installer_defaults;
       only overlapping explicit modules may appear below their real paths
-    - Mach-O binaries inside payload are runnable on this host (avoid Rosetta surprise)
+    - Mach-O binaries match the package architecture
     """
     components = (
         load_macos_pkg_components_from_manifest(manifest_path)
@@ -767,6 +750,7 @@ def verify_pkg(
         else load_macos_pkg_components(project_yaml_path)
     )
     expected_keys = {c.key for c in components}
+    components = common.desktop_components(components)
     by_choice_id: Dict[str, PublishComponent] = {f"choice.{_sanitize_id(c.key)}": c for c in components}
 
     failures: List[str] = []
@@ -855,23 +839,24 @@ def verify_pkg(
         # Verify data_paths payload staging for buckyos.
         buckyos_pkg_dir = expanded / "buckyos.pkg"
         if buckyos_pkg_dir.exists() and (buckyos_pkg_dir / "Payload").exists():
-            # bsdtar reads the gzip'd cpio Payload; only bin/paios-images/ is extracted.
+            # Extract the pinned profile and the two independent groups of bundled assets.
             paios_dir = work / "paios-images"
             paios_dir.mkdir()
             extracted = subprocess.run(
                 ["tar", "-xf", str(buckyos_pkg_dir / "Payload"), "-C", str(paios_dir),
-                 "--include", "*bin/paios-images/*", "--include", "*bin/ext-tools/*"],
+                 "--include", "*bin/paios-images/*", "--include", "*bin/ext-tools/*", "--include", "*etc/product.json"],
                 capture_output=True,
                 text=True,
             )
             if extracted.returncode != 0:
                 failures.append(f"buckyos Payload paios-images extraction failed: {extracted.stderr.strip()}")
             else:
+                common.verify_desktop_product(paios_dir, pkg_path, failures)
                 common.verify_paios_images(
                     paios_dir,
                     common.package_arch_from_name(pkg_path.name),
                     failures,
-                    required=require_paios_images,
+                    required=require_paios_images or pkg_path.name.startswith("buckyos-standard-"),
                 )
                 common.verify_ext_tools(paios_dir, failures, required=require_ext_tools)
         elif require_paios_images or require_ext_tools:
@@ -981,18 +966,15 @@ def verify_pkg(
                 helper = _pkg_script_text(buckyos_pkg_dir, "desktop_mode.zsh")
                 if helper is None or 'desktop_as_user docker info' not in helper:
                     failures.append("buckyos missing desktop-user Docker info check")
-                for edition in ("full", "lite"):
-                    if _pkg_script_text(buckyos_pkg_dir, f"profiles/{edition}.json") is None:
-                        failures.append(f"buckyos missing {edition} profile in installer scripts")
 
-            # BuckyOS Desktop Lite: the scripts know the edition (no Docker
-            # check) and the payload carries no container images.
+            # Preinstall must see the same edition as the service payload.
             product_text = _pkg_script_text(buckyos_pkg_dir, "product.json")
+            if product_text is None or json.loads(product_text).get("edition") != ("lite" if pkg_path.name.startswith("buckyos-lite-") else "full"):
+                failures.append("Missing or mismatched preinstall product.json")
             if product_text is not None and json.loads(product_text).get("edition") == "lite":
                 if json.loads(product_text).get("capabilities", {}).get("container") is not False:
                     failures.append("Lite product.json must disable containers")
-                payload_files = _pkg_payload_files(buckyos_pkg_dir)
-                if any("bin/paios-images/" in rel and not rel.endswith("/README.md") for rel in payload_files):
+                if any("bin/paios-images/" in rel for rel in payload_files):
                     failures.append("Lite package must not carry paios images")
             if product_text is not None and not any(rel.endswith("opt/buckyos/etc/product.json")
                                                     for rel in _pkg_payload_files(buckyos_pkg_dir)):
@@ -1002,7 +984,8 @@ def verify_pkg(
             failures.append("missing embedded buckyos.pkg (cannot verify data_paths semantics)")
 
         # Verify payload Mach-O architectures (best-effort, offline).
-        host_arch = _host_arch()
+        # Verify the intended target even on a cross-architecture builder.
+        target_arch = {"amd64": "x86_64", "arm64": "arm64"}[common.package_arch_from_name(pkg_path.name)]
         embedded_pkgs = sorted([p for p in expanded.iterdir() if p.is_dir() and p.name.endswith(".pkg")])
         macho_findings: List[Tuple[str, str]] = []  # (payload_rel_path, file_output)
         foreign_arch: List[Tuple[str, List[str]]] = []  # (payload_rel_path, arches)
@@ -1039,20 +1022,19 @@ def verify_pkg(
                 if arches is None:
                     continue
                 macho_findings.append((rel, out))
-                # If host arch is known, ensure it's present in the Mach-O arches list.
-                if host_arch not in ("unknown", "") and host_arch not in arches and "unknown" not in arches:
+                if target_arch not in arches and "unknown" not in arches:
                     foreign_arch.append((rel, arches))
 
         if macho_findings:
-            print(f"[verify] Mach-O files found: {len(macho_findings)} (host_arch={host_arch})")
+            print(f"[verify] Mach-O files found: {len(macho_findings)} (target_arch={target_arch})")
         else:
-            print(f"[verify] No Mach-O files found in payloads (host_arch={host_arch})")
+            print(f"[verify] No Mach-O files found in payloads (target_arch={target_arch})")
 
         if foreign_arch:
             # Common Rosetta trigger on Apple Silicon: x86_64-only payload binaries.
             # Fail with actionable paths.
             for rel, arches in foreign_arch[:200]:
-                failures.append(f"payload Mach-O not runnable on host ({host_arch}): {rel} arches={arches}")
+                failures.append(f"payload Mach-O not runnable on target ({target_arch}): {rel} arches={arches}")
             if len(foreign_arch) > 200:
                 failures.append(f"... and {len(foreign_arch) - 200} more foreign-arch Mach-O files")
 
@@ -1357,7 +1339,7 @@ def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(prog="make_local_osx_pkg.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_build = sub.add_parser("build-pkg", help="Build macOS .pkg (distribution with component choices)")
+    p_build = sub.add_parser("build-pkg", help="Build macOS .pkg (distribution with App and Service)")
     p_build.add_argument("architecture", help="amd64|arm64 (x86_64/aarch64 accepted)")
     p_build.add_argument("version", help="Version string")
     p_build.add_argument("--project", default=str(PROJECT_YAML), help="Path to bucky_project.yaml")
@@ -1372,6 +1354,7 @@ def main(argv: List[str]) -> int:
         default=str(Path.cwd() / "publish"),
         help='Output directory for the final .pkg (default: "./publish")',
     )
+    p_build.add_argument("--edition", choices=("lite", "standard"), default="standard")
     p_build.add_argument("--dry-run", action="store_true", help="Print commands without executing them")
 
     p_sync = sub.add_parser("sync-macos-scripts", help="Regenerate macos_pkg preinstall/postinstall from bucky_project.yaml")
@@ -1409,6 +1392,7 @@ def main(argv: List[str]) -> int:
             app_publish_dir=Path(args.app_publish_dir),
             out_dir=Path(args.out_dir),
             dry_run=bool(args.dry_run),
+            edition="lite" if args.edition == "lite" else "full",
         )
         print(f"pkg built: {out_pkg}")
         return 0
