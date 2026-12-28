@@ -1,3 +1,4 @@
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,6 +112,24 @@ class WindowsPackagerTests(unittest.TestCase):
 
             self.assertTrue((dst / "tool.exe").is_file())
             self.assertFalse((dst / "tool").exists())
+
+    def test_a_single_program_bundle_keeps_its_own_notices(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            staged, payload = Path(td) / "BuckyOSApp", Path(td) / "payload"
+            (staged / "licenses/buckyosapp").mkdir(parents=True)
+            payload.mkdir()
+            for name in ("buckyosapp.exe", ".install-buckyosapp.json", "licenses/buckyosapp/LICENSE", "licenses/buckyosapp/NOTICE"):
+                (staged / name).write_text(name, encoding="utf-8")
+
+            winpkg._stage_bundle(staged / "buckyosapp.exe", payload)
+            files = sorted(path.relative_to(payload).as_posix() for path in payload.rglob("*") if path.is_file())
+            self.assertEqual(files, ["buckyosapp.exe", "licenses/buckyosapp/LICENSE", "licenses/buckyosapp/NOTICE"])
+
+            shutil.rmtree(staged / "licenses")
+            shutil.rmtree(payload)
+            payload.mkdir()
+            winpkg._stage_bundle(staged / "buckyosapp.exe", payload)
+            self.assertEqual([path.name for path in payload.iterdir()], ["buckyosapp.exe"])
 
     def test_buckyosapp_is_stopped_before_install_reinstall_and_uninstall(self) -> None:
         with tempfile.TemporaryDirectory() as td:

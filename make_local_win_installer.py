@@ -390,6 +390,17 @@ def _copy_dir_contents(src_dir: Path, dst_dir: Path) -> None:
             shutil.copy2(child, dst)
 
 
+def _stage_bundle(src: Path, comp_payload: Path) -> None:
+    """A bundle is a directory, or one program with the component's own notices in licenses/ beside it."""
+    if src.is_dir():
+        _copy_dir_contents(src, comp_payload)
+        return
+    shutil.copy2(src, comp_payload / src.name)
+    notices = src.parent / "licenses"
+    if notices.is_dir():
+        _copytree_filtered(notices, comp_payload / "licenses")
+
+
 def _copy_windows_service_scripts(scripts_src: Path, scripts_dst: Path) -> None:
     scripts_dst.mkdir(parents=True, exist_ok=True)
     for script_name in WINDOWS_SERVICE_SCRIPT_NAMES:
@@ -907,10 +918,7 @@ def build_win_installer(
                 if scripts_src.exists():
                     _copy_windows_service_scripts(scripts_src, scripts_dst)
         else:
-            if src.is_dir():
-                _copy_dir_contents(src, comp_payload)
-            else:
-                shutil.copy2(src, comp_payload / src.name)
+            _stage_bundle(src, comp_payload)
 
     if dry_run:
         print(f"\n[dry-run] Would generate NSIS script: {nsi_file}")
