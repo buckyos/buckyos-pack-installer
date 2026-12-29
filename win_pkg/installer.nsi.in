@@ -484,6 +484,9 @@ open_vcredist_@@LABEL@@:
     Goto dep_check_@@LABEL@@
 ; @@template SERVICE_INSTALL@@
 
+  ; Dropped after 0.7.0; the payload only overwrites, it does not remove old modules
+  RMDir /r "@@INSTALL_VAR@@\bin\smb-service"
+
   ; Set BUCKYOS_ROOT environment variable
   WriteRegStr HKCU "Environment" "BUCKYOS_ROOT" "@@INSTALL_VAR@@"
   WriteRegStr HKCU "Software\BuckyOS" "InstallDir" "@@INSTALL_VAR@@"

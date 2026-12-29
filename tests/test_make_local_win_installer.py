@@ -190,6 +190,7 @@ class WindowsPackagerTests(unittest.TestCase):
             script = out_path.read_text(encoding="utf-8-sig")
             self.assertIn("; Run buckyos postinstall hook", script)
             self.assertIn("; Run buckyos preuninstall hook", script)
+            self.assertLess(script.index("File /r"), script.index('RMDir /r "$InstDir_buckyos\\bin\\smb-service"'))
             self.assertNotIn('schtasks /Create /TN "BuckyOSNodeDaemonKeepAlive"', script)
             self.assertNotIn('WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "BuckyOSDaemon"', script)
 
