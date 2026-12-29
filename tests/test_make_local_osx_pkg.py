@@ -24,6 +24,12 @@ class MakeLocalOsxPkgTests(unittest.TestCase):
 
         self.assertEqual(make_local_osx_pkg._resolve_component_pkg_target(component), Path("/usr/local/bin"))
 
+    def test_dropped_modules_are_still_removed_after_the_module_list_is_regenerated(self) -> None:
+        hook = Path(make_local_osx_pkg.__file__).parent / "macos_pkg/scripts/buckyos_preinstall"
+        script = make_local_osx_pkg._replace_marked_block(hook.read_text(encoding="utf-8"), "modules", [])
+        self.assertNotIn("bin/node-daemon\"\n", script)
+        self.assertIn('rm -rf "$BUCKYOS_ROOT/bin/smb-service"\n', script)
+
 
 if __name__ == "__main__":
     unittest.main()

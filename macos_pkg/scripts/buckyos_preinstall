@@ -161,6 +161,8 @@ fi
 
 rm -f "$DAEMON_PLIST.node-updater-disabled" "$AGENT_PLIST.node-updater-disabled"
 echo "[buckyos] preinstall: remove module paths (keep data)"
+# Dropped after 0.7.0: no longer a module, so not in the list below.
+rm -rf "$BUCKYOS_ROOT/bin/smb-service"
 # BEGIN AUTO-GENERATED: modules
 rm -rf "$BUCKYOS_ROOT/bin/node-daemon"
 rm -rf "$BUCKYOS_ROOT/bin/system-config"
@@ -170,7 +172,6 @@ rm -rf "$BUCKYOS_ROOT/bin/task-manager"
 rm -rf "$BUCKYOS_ROOT/bin/kmsg"
 rm -rf "$BUCKYOS_ROOT/bin/control-panel"
 rm -rf "$BUCKYOS_ROOT/bin/control-panel/web"
-rm -rf "$BUCKYOS_ROOT/bin/smb-service"
 rm -rf "$BUCKYOS_ROOT/bin/nfs-server"
 rm -rf "$BUCKYOS_ROOT/bin/repo-service"
 rm -rf "$BUCKYOS_ROOT/bin/node-active"
