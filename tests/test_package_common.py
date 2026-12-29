@@ -13,12 +13,14 @@ import package_common as common
 
 
 class PackageCommonTests(unittest.TestCase):
-    def test_stage_licenses_preserves_main_gateway_and_installer_materials(self) -> None:
+    def test_stage_licenses_keeps_app_runtime_gateway_and_installer_materials_apart(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             source, destination = Path(td) / "source", Path(td) / "payload"
             materials = {
                 "licenses/buckyos/NOTICE": b"main notice\n",
                 "licenses/buckyos/source.json": b'{"commit": "fixture"}\n',
+                "licenses/buckyosapp/LICENSE": b"app license\n",
+                "licenses/buckyosapp/NOTICE": b"app notice\n",
                 "share/licenses/cyfs-gateway/LICENSE": b"gateway license\n",
                 "share/licenses/cyfs-gateway/NOTICE": b"gateway notice\n",
             }
