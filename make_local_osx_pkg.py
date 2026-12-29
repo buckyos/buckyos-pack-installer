@@ -725,6 +725,21 @@ def _pkg_script_text(pkg_component_dir: Path, script_name: str) -> str | None:
     return script_path.read_text(encoding="utf-8", errors="ignore")
 
 
+def _verify_buckyos_assets(
+    payload_root: Path, pkg_path: Path, failures: List[str], *,
+    require_paios_images: bool, require_ext_tools: bool,
+) -> None:
+    root = payload_root / "opt/buckyos"
+    common.verify_desktop_product(root, pkg_path, failures)
+    common.verify_paios_images(
+        root / "bin/paios-images",
+        common.package_arch_from_name(pkg_path.name),
+        failures,
+        required=require_paios_images or pkg_path.name.startswith("buckyos-standard-"),
+    )
+    common.verify_ext_tools(root / "bin/ext-tools", failures, required=require_ext_tools)
+
+
 def verify_pkg(
     *,
     pkg_path: Path,
@@ -838,30 +853,9 @@ def verify_pkg(
 
         # Verify data_paths payload staging for buckyos.
         buckyos_pkg_dir = expanded / "buckyos.pkg"
-        if buckyos_pkg_dir.exists() and (buckyos_pkg_dir / "Payload").exists():
-            # Extract the pinned profile and the two independent groups of bundled assets.
-            paios_dir = work / "paios-images"
-            paios_dir.mkdir()
-            extracted = subprocess.run(
-                ["tar", "-xf", str(buckyos_pkg_dir / "Payload"), "-C", str(paios_dir),
-                 "--include", "*bin/paios-images/*", "--include", "*bin/ext-tools/*", "--include", "*etc/product.json"],
-                capture_output=True,
-                text=True,
-            )
-            if extracted.returncode != 0:
-                failures.append(f"buckyos Payload paios-images extraction failed: {extracted.stderr.strip()}")
-            else:
-                common.verify_desktop_product(paios_dir, pkg_path, failures)
-                common.verify_paios_images(
-                    paios_dir,
-                    common.package_arch_from_name(pkg_path.name),
-                    failures,
-                    required=require_paios_images or pkg_path.name.startswith("buckyos-standard-"),
-                )
-                common.verify_ext_tools(paios_dir, failures, required=require_ext_tools)
-        elif require_paios_images or require_ext_tools:
-            failures.append("buckyos.pkg Payload is missing; cannot verify paios image tarballs or the ext-tools tars")
         if buckyos_pkg_dir.exists():
+            if not (buckyos_pkg_dir / "Payload").is_file():
+                failures.append("buckyos.pkg Payload is missing")
             layout = resolve_app_layout(
                 app_key="buckyos",
                 project_yaml_path=project_yaml_path,
@@ -1004,6 +998,14 @@ def verify_pkg(
             if not payload_root.exists():
                 # Some pkgutil versions may extract payload directly under extract_dir.
                 payload_root = extract_dir
+
+            # Reuse the expanded payload. macOS tar fails on unmatched --include
+            # patterns, and Lite intentionally has no paios-images directory.
+            if subpkg_dir == buckyos_pkg_dir:
+                _verify_buckyos_assets(
+                    payload_root, pkg_path, failures,
+                    require_paios_images=require_paios_images, require_ext_tools=require_ext_tools,
+                )
 
             for p in payload_root.rglob("*"):
                 if not p.is_file():
