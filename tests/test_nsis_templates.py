@@ -101,12 +101,17 @@ class NSISTemplateTests(unittest.TestCase):
             self.assertIn("BuckyOS 测试", script)
             self.assertIn("BuckyOS 数据", script)
             self.assertEqual('!include "x64.nsh"' in script, architecture == "amd64")
+            runtime_arch = "arm64" if architecture == "arm64" else "x64"
+            self.assertIn(f'!define VCREDIST_ARCH "{runtime_arch}"', script)
+            self.assertIn('-Architecture ${VCREDIST_ARCH}', script)
             self.assertEqual("MUI_PAGE_LICENSE" in script, attachments)
             self.assertEqual("Function InstallBundledVCRedist" in script, attachments)
             self.assertEqual("Function LaunchInstalledApplication" in script, not service)
             self.assertEqual('offline_update.ps1" -Root' in script, service)
-            self.assertEqual("Call InstallBundledVCRedist" in script, service and attachments)
-            self.assertEqual("silent_vcredist_missing:" in script, service and not attachments)
+            self.assertEqual("Call InstallBundledVCRedist" in script, attachments)
+            self.assertEqual("silent_vcredist_missing:" in script, not attachments)
+            self.assertIn("-Service legacy" if service else "-App legacy", script)
+            self.assertLess(script.index("Call GetSelectedVCRequirements"), script.index("File /r"))
 
 
 if __name__ == "__main__":

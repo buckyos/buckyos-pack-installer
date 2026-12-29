@@ -37,9 +37,6 @@ SetCompressor lzma
 ; Variables for component install directories
 Var PortCheckCode
 Var PortCheckPort
-Var VCRedistInstalled
-Var VCRedistInstallCode
-Var VCRedistVersion
 Var ExistingBuckyRoot
 Var BestInstallDrive
 Var LaunchAfterInstall
@@ -111,24 +108,6 @@ Function CheckRequiredPorts
   ${EndIf}
 FunctionEnd
 
-Function IsVCRedistInstalled
-  StrCpy $VCRedistInstalled "0"
-  StrCpy $VCRedistVersion ""
-  ReadRegDWORD $0 HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Installed"
-  ${If} $0 == 1
-    StrCpy $VCRedistInstalled "1"
-    ReadRegStr $VCRedistVersion HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Version"
-    Return
-  ${EndIf}
-  ReadRegDWORD $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Installed"
-  ${If} $0 == 1
-    StrCpy $VCRedistInstalled "1"
-    ReadRegStr $VCRedistVersion HKLM "SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Version"
-    Return
-  ${EndIf}
-FunctionEnd
-
-@@VCREDIST_FUNCTIONS@@
 Function FindExistingBuckyOSRoot
   StrCpy $ExistingBuckyRoot ""
   ReadRegStr $ExistingBuckyRoot HKCU "Environment" "BUCKYOS_ROOT"
@@ -180,7 +159,10 @@ Function .onInit
 FunctionEnd
 
 @@LAUNCH_FUNCTION@@
+@@VCREDIST_PRECHECK@@
 @@COMPONENT_SECTIONS@@
+@@VCREDIST_REQUIREMENTS@@
+
 Section "-PostInstall"
   ; Write registry keys
   WriteRegStr HKCU "Software\BuckyOS" "Version" "${PRODUCT_VERSION}"
@@ -241,29 +223,77 @@ Function OnBrowse@@INDEX@@
   ${EndIf}
 FunctionEnd
 
-; @@template VCREDIST_FUNCTIONS@@
-Function ExtractBundledVCRedist
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File /oname=vcredist_x64.exe "@@VCREDIST_PATH@@"
+; @@template VCREDIST_PRECHECK@@
+!define VCREDIST_ARCH "@@VCREDIST_ARCH@@"
+Var VCRedistArgs
+Var VCRedistCheckCode
+Var VCRedistDetails
+Function IsVCRedistInstalled
+  ; NSIS is normally 32-bit. Use native PowerShell to inspect the system DLLs.
+  StrCpy $0 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists "$0" +2 0
+    StrCpy $0 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  nsExec::ExecToStack '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\vc_runtime.ps1" -Architecture ${VCREDIST_ARCH} $VCRedistArgs'
+  Pop $VCRedistCheckCode
+  Pop $VCRedistDetails
+  DetailPrint "$VCRedistDetails"
 FunctionEnd
 
+@@VCREDIST_FUNCTIONS@@
+Section "-CheckVCRedist"
+  Call GetSelectedVCRequirements
+  StrCmp $VCRedistArgs "" vc_check_done
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=vc_runtime.ps1 "@@SCRIPTS_PATH@@\vc_runtime.ps1"
+@@VCREDIST_EXTRACT@@
+  Call IsVCRedistInstalled
+  ${If} $VCRedistCheckCode != "0"
+@@VCREDIST_CHECK@@
+  ${EndIf}
+vc_check_done:
+SectionEnd
+
+; @@template VCREDIST_REQUIREMENTS@@
+; The component section IDs are available only after their Section declarations.
+Function GetSelectedVCRequirements
+  StrCpy $VCRedistArgs ""
+@@SELECTIONS@@
+FunctionEnd
+
+; @@template VCREDIST_SELECTION@@
+  ${If} ${SectionIsSelected} ${@@SECTION_ID@@}
+    StrCpy $VCRedistArgs "$VCRedistArgs @@ARGS@@"
+  ${EndIf}
+; @@template VCREDIST_EXTRACT@@
+  StrCpy $VCRedistArgs "$VCRedistArgs -Bundled"
+  File /oname=vcredist_x64.exe "@@VCREDIST_PATH@@"
+; @@template VCREDIST_FUNCTIONS@@
+Var VCRedistInstallCode
 Function InstallBundledVCRedist
-  StrCpy $VCRedistInstallCode "missing"
-  IfFileExists "$PLUGINSDIR\vcredist_x64.exe" vcredist_install 0
-  Return
-vcredist_install:
-  ExecWait '"$PLUGINSDIR\vcredist_x64.exe" /install /quiet /norestart' $0
+  StrCpy $VCRedistInstallCode "not run"
+  ClearErrors
+  ${If} $VCRedistCheckCode == "10"
+    ExecWait '"$PLUGINSDIR\vcredist_x64.exe" /install /quiet /norestart' $0
+  ${ElseIf} $VCRedistCheckCode == "11"
+    ExecWait '"$PLUGINSDIR\vcredist_x64.exe" /repair /quiet /norestart' $0
+  ${Else}
+    ; A failed check or an older bundle never authorizes an install.
+    Return
+  ${EndIf}
+  IfErrors vcredist_launch_failed
   StrCpy $VCRedistInstallCode $0
-  StrCmp $VCRedistInstallCode 0 vcredist_install_ok
   StrCmp $VCRedistInstallCode 1641 vcredist_install_reboot
   StrCmp $VCRedistInstallCode 3010 vcredist_install_reboot
-  Call IsVCRedistInstalled
-  Return
+  Goto vcredist_recheck
 vcredist_install_reboot:
   SetRebootFlag true
-vcredist_install_ok:
-  StrCpy $VCRedistInstalled "1"
+vcredist_recheck:
+  ; Even a successful setup may leave DLL replacement pending until a reboot.
+  Call IsVCRedistInstalled
+  Return
+vcredist_launch_failed:
+  StrCpy $VCRedistInstallCode "failed to launch"
 FunctionEnd
 
 ; @@template STOP_APP_FUNCTIONS@@
@@ -339,15 +369,7 @@ interactive_hook_failed_@@LABEL@@:
     Abort
   ${EndIf}
 ; @@template SERVICE_PREREQUISITES@@
-dep_check_@@LABEL@@:
 @@DOCKER_CHECK@@
-  ; Check Visual C++ runtime only for the selected service component
-  Call IsVCRedistInstalled
-  ${If} $VCRedistInstalled != "1"
-@@VCREDIST_CHECK@@
-  ${EndIf}
-dep_check_@@LABEL@@_done:
-
   ; Stop existing service and running processes before overwrite
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
@@ -443,19 +465,20 @@ interactive_port_busy:
     Abort
   ${EndIf}
 ; @@template VCREDIST_CHECK_BUNDLED@@
-    Call ExtractBundledVCRedist
     Call InstallBundledVCRedist
-    ${If} $VCRedistInstalled != "1"
-      IfSilent silent_vcredist_failed_@@LABEL@@ interactive_vcredist_failed_@@LABEL@@
-silent_vcredist_failed_@@LABEL@@:
+    ${If} $VCRedistCheckCode != "0"
+      StrCpy $1 "Install or repair Microsoft Visual C++ v14 (${VCREDIST_ARCH}), then run BuckyOS Setup again."
+      ${If} $VCRedistInstallCode == "1641"
+      ${OrIf} $VCRedistInstallCode == "3010"
+        StrCpy $1 "Restart Windows and run BuckyOS Setup again to finish installing the Visual C++ runtime."
+      ${EndIf}
       FileOpen $0 "$InstallerLogPath" a
       FileSeek $0 0 END
-      FileWrite $0 "Visual C++ 2015-2022 x64 runtime installation failed with return code $VCRedistInstallCode.$\r$\n"
+      FileWrite $0 "$1 Setup result: $VCRedistInstallCode. $VCRedistDetails$\r$\n"
       FileClose $0
-      SetErrorLevel 30
-      Abort
-interactive_vcredist_failed_@@LABEL@@:
-      MessageBox MB_OK|MB_ICONSTOP "Visual C++ Redistributable installation failed, return code: $VCRedistInstallCode. Installation aborted."
+      IfSilent +2 0
+        MessageBox MB_OK|MB_ICONSTOP "$1$\r$\nSetup result: $VCRedistInstallCode. $VCRedistDetails"
+      ; BuckyOS has not been installed, even if the prerequisite requested a reboot.
       SetErrorLevel 30
       Abort
     ${EndIf}
@@ -464,16 +487,19 @@ interactive_vcredist_failed_@@LABEL@@:
 silent_vcredist_missing:
     FileOpen $0 "$InstallerLogPath" a
     FileSeek $0 0 END
-    FileWrite $0 "Visual C++ 2015-2022 x64 runtime is missing.$\r$\n"
+    FileWrite $0 "Microsoft Visual C++ v14 (${VCREDIST_ARCH}) needs installation or repair. $VCRedistDetails$\r$\n"
     FileClose $0
     SetErrorLevel 30
     Abort
 interactive_vcredist_missing:
-    MessageBox MB_ABORTRETRYIGNORE|MB_ICONSTOP "Visual C++ 2015-2022 (x64) runtime is required.$\r$\nAbort=Cancel, Retry=Retry, Ignore=Open Microsoft download page." IDRETRY dep_check_@@LABEL@@ IDIGNORE open_vcredist_@@LABEL@@
+    MessageBox MB_ABORTRETRYIGNORE|MB_ICONSTOP "Install or repair Microsoft Visual C++ v14 (${VCREDIST_ARCH}). $VCRedistDetails$\r$\nAbort=Cancel, Retry=Retry, Ignore=Open Microsoft download page." IDRETRY retry_vcredist IDIGNORE open_vcredist
+    SetErrorLevel 30
     Abort
-open_vcredist_@@LABEL@@:
-    ExecShell "open" "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-    Goto dep_check_@@LABEL@@
+open_vcredist:
+    ExecShell "open" "https://aka.ms/vc14/vc_redist.${VCREDIST_ARCH}.exe"
+retry_vcredist:
+    Call IsVCRedistInstalled
+    StrCmp $VCRedistCheckCode "0" vc_check_done interactive_vcredist_missing
 ; @@template SERVICE_INSTALL@@
 
   ; Dropped after 0.7.0; the payload only overwrites, it does not remove old modules

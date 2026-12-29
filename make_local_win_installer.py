@@ -380,7 +380,7 @@ def _nsis_default_target(component: PublishComponent) -> str:
 def _copy_dir_contents(src_dir: Path, dst_dir: Path) -> None:
     dst_dir.mkdir(parents=True, exist_ok=True)
     for child in src_dir.iterdir():
-        if child.name in IGNORED_STAGE_NAMES:
+        if child.name in IGNORED_STAGE_NAMES or child.match(".install-*.json"):
             continue
         dst = dst_dir / child.name
         if child.is_dir():
@@ -675,6 +675,18 @@ def _render_windows_hook(
     )
 
 
+def _vc_redist_requirement(path: Path) -> str:
+    """Keep legacy components distinct from unselected ones until install time."""
+    descriptor = json_load_file(path) if path.exists() else {}
+    if "vc_redist_min_version" not in descriptor:
+        return "legacy"
+    value = descriptor["vc_redist_min_version"]
+    if (not isinstance(value, str) or not re.fullmatch(r"14(?:\.[0-9]{1,5}){3}", value)
+            or max(map(int, value.split("."))) > 65535):
+        raise ValueError(f"Invalid vc_redist_min_version in {path}")
+    return value
+
+
 def generate_nsis_script(
     *,
     title: str,
@@ -685,12 +697,14 @@ def generate_nsis_script(
     out_path: Path,
     license_file: Path | None = None,
     bundled_vcredist: Path | None = None,
+    app_publish_dir: Path | None = None,
 ) -> None:
     """Fill installer.nsi.in with component metadata and optional NSIS fragments."""
     templates = _NSISTemplates(WIN_PKG_PROJECT_DIR / "installer.nsi.in")
     render = templates.render
     is_x64 = architecture in ("amd64", "x86_64")
-    has_vcredist = bundled_vcredist is not None and bundled_vcredist.exists()
+    has_vcredist = bundled_vcredist is not None and bundled_vcredist.is_file()
+    vc_selections = []
     launch_bundle = next((comp for comp in components if comp.kind == "bundle"), None)
     has_buckyosapp_bundle = any(
         comp.kind == "bundle" and comp.key.casefold() == "buckyosapp"
@@ -732,8 +746,13 @@ def generate_nsis_script(
         payload_install = ""
         if comp_payload.exists():
             service_prerequisites = ""
+            stage = (app_publish_dir or payload_dir) / comp.key
             if comp.system_service:
-                vc_section = "VCREDIST_CHECK_BUNDLED" if has_vcredist else "VCREDIST_CHECK_MISSING"
+                vc_args = "-Service " + _vc_redist_requirement(stage / ".install-buckyos.json")
+                gateway = stage / ".install-cyfs-gateway.json"
+                if gateway.exists():
+                    vc_args += " -Gateway " + _vc_redist_requirement(gateway)
+                vc_selections.append(render("VCREDIST_SELECTION", SECTION_ID=section_id, ARGS=vc_args))
                 product = common.staged_product_profile(comp_payload)
                 edition = str(product["edition"])
                 service_prerequisites = render(
@@ -741,10 +760,11 @@ def generate_nsis_script(
                     SCRIPTS_PATH=str(WIN_PKG_PROJECT_DIR / "scripts"),
                     DOCKER_CHECK=render("DESKTOP_MODE_CHECK", LABEL=label, INSTALL_VAR=var,
                                         PAYLOAD_PATH=str(comp_payload), SCRIPTS_PATH=str(WIN_PKG_PROJECT_DIR / "scripts")),
-                    VCREDIST_CHECK=render(vc_section, LABEL=label),
                 )
             stop_app = ""
             if comp.kind == "bundle" and comp.key.casefold() == "buckyosapp":
+                vc_args = "-App " + _vc_redist_requirement(stage / ".install-buckyosapp.json")
+                vc_selections.append(render("VCREDIST_SELECTION", SECTION_ID=section_id, ARGS=vc_args))
                 stop_app = "  ; Stop the desktop app before overwriting a running executable\n  Call StopBuckyOSApp\n"
             payload_install = render(
                 "PAYLOAD_INSTALL", **context, PAYLOAD_PATH=str(comp_payload),
@@ -783,6 +803,18 @@ def generate_nsis_script(
                               else f'    RMDir /r "{var}"\n'),
         ))
 
+    vc_precheck = ""
+    vc_requirements = ""
+    if vc_selections:
+        vc_precheck = render(
+            "VCREDIST_PRECHECK", SCRIPTS_PATH=str(WIN_PKG_PROJECT_DIR / "scripts"),
+            VCREDIST_ARCH="arm64" if architecture in ("arm64", "aarch64") else "x64",
+            VCREDIST_FUNCTIONS=render("VCREDIST_FUNCTIONS") if has_vcredist else "",
+            VCREDIST_EXTRACT=(render("VCREDIST_EXTRACT", VCREDIST_PATH=_escape_nsis_path(str(bundled_vcredist)))
+                              if has_vcredist else ""),
+            VCREDIST_CHECK=render("VCREDIST_CHECK_BUNDLED" if has_vcredist else "VCREDIST_CHECK_MISSING"),
+        )
+        vc_requirements = render("VCREDIST_REQUIREMENTS", SELECTIONS="".join(vc_selections))
     content = render(
         "INSTALLER", **{key: "".join(parts) for key, parts in blocks.items()},
         TITLE=title, VERSION=version, ARCHITECTURE=architecture,
@@ -795,8 +827,7 @@ def generate_nsis_script(
         DEFAULT_INSTALL_DIR=r"$PROGRAMFILES64\BuckyOS" if is_x64 else r"$PROGRAMFILES\BuckyOS",
         FINISH_PAGE_OPTIONS=render("FINISH_PAGE_OPTIONS", NAME=launch_bundle.name) if launch_bundle else "",
         LICENSE_PAGE=f'!insertmacro MUI_PAGE_LICENSE "{license_file}"\n' if license_file and license_file.exists() else "",
-        VCREDIST_FUNCTIONS=(render("VCREDIST_FUNCTIONS", VCREDIST_PATH=_escape_nsis_path(str(bundled_vcredist)))
-                           if has_vcredist else ""),
+        VCREDIST_PRECHECK=vc_precheck, VCREDIST_REQUIREMENTS=vc_requirements,
         STOP_APP_FUNCTIONS=("".join(render("STOP_APP_FUNCTIONS", FUNCTION_NAME=name)
                                    for name in ("StopBuckyOSApp", "un.StopBuckyOSApp"))
                             if has_buckyosapp_bundle else ""),
@@ -944,6 +975,7 @@ def build_win_installer(
         out_path=nsi_file,
         license_file=staged_license_file,
         bundled_vcredist=(WIN_PKG_PROJECT_DIR / "vcredist_x64.exe"),
+        app_publish_dir=app_publish_dir,
     )
     print(f"[build] Generated NSIS script: {nsi_file}")
     

@@ -1,4 +1,6 @@
+import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +13,73 @@ import make_local_win_installer as winpkg  # noqa: E402
 
 
 class WindowsPackagerTests(unittest.TestCase):
+    def test_runtime_checks_selected_service_and_app_once_before_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            stage = Path(td)
+            app = stage / "BuckyOSApp"
+            service = stage / "buckyos"
+            app.mkdir()
+            service.mkdir()
+            (service / ".install-buckyos.json").write_text('{"vc_redist_min_version":"14.52.12345.0"}')
+            (service / ".install-cyfs-gateway.json").write_text('{}')
+            (app / ".install-buckyosapp.json").write_text('{"vc_redist_min_version":"14.51.11111.9"}')
+            (app / "buckyosapp.exe").write_bytes(b"app")
+            winpkg._copy_dir_contents(app, stage / "out")
+            self.assertEqual([p.name for p in (stage / "out").iterdir()], ["buckyosapp.exe"])
+
+            out = stage / "installer.nsi"
+            unrelated = winpkg.PublishComponent("Other", "Other", "bundle", True, True, "other.exe", "C:\\Other", False)
+            (stage / "Other").mkdir()
+            components = [
+                winpkg.PublishComponent("BuckyOSApp", "App", "bundle", True, True, "buckyosapp.exe", "C:\\App", False),
+                winpkg.PublishComponent("buckyos", "Service", "app", True, True, None, "C:\\BuckyOS", True),
+                unrelated,
+            ]
+            winpkg.generate_nsis_script(title="BuckyOS", version="0.7.1+test", architecture="amd64",
+                                        components=components, payload_dir=stage, out_path=out)
+            script = out.read_text(encoding="utf-8-sig")
+            self.assertEqual(script.count('Section "-CheckVCRedist"'), 1)
+            precheck = script.index("Call GetSelectedVCRequirements")
+            self.assertLess(precheck, script.index("Call StopBuckyOSApp"))
+            self.assertLess(precheck, script.index("offline_update.ps1"))
+            self.assertLess(precheck, script.index("File /r"))
+            self.assertIn('StrCmp $VCRedistArgs "" vc_check_done', script)
+            selection_fn = script.split("Function GetSelectedVCRequirements\n")[1].split("FunctionEnd")[0]
+            self.assertNotIn("SEC_OTHER", selection_fn)
+            for section, args in (("BUCKYOS", "-Service 14.52.12345.0 -Gateway legacy"),
+                                  ("BUCKYOSAPP", "-App 14.51.11111.9")):
+                self.assertLess(script.index(f" SEC_{section}\n"), script.index("Function GetSelectedVCRequirements"))
+                condition = '  ${If} ${SectionIsSelected} ${SEC_' + section + '}'
+                self.assertIn(
+                    condition + '\n'
+                    f'    StrCpy $VCRedistArgs "$VCRedistArgs {args}"\n'
+                    '  ${EndIf}', selection_fn,
+                )
+
+            winpkg.generate_nsis_script(title="Other", version="0.7.1+test", architecture="amd64",
+                                        components=[unrelated], payload_dir=stage, out_path=out)
+            script = out.read_text(encoding="utf-8-sig")
+            self.assertNotIn("VCRedist", script)
+            self.assertNotIn("vc_runtime.ps1", script)
+
+    def test_runtime_version_rejects_invalid_descriptor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            descriptor = Path(td) / ".install-buckyos.json"
+            for bad in (None, 14, "", "v14.50.1.0", "14.5.1", "15.1.0.0", "14.1.65536.0", '14.5.1.0" -Bad'):
+                with self.subTest(value=bad):
+                    descriptor.write_text(json.dumps({"vc_redist_min_version": bad}))
+                    with self.assertRaisesRegex(ValueError, "vc_redist_min_version"):
+                        winpkg._vc_redist_requirement(descriptor)
+
+    @unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell"), "PowerShell unavailable")
+    def test_runtime_decisions(self) -> None:
+        result = subprocess.run(
+            [shutil.which("pwsh") or "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(Path(__file__).with_name("windows_vc_runtime.ps1"))],
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_reinstall_restores_each_component_directory_before_using_defaults(self) -> None:
         for architecture in ("amd64", "arm64"):
             with self.subTest(architecture=architecture), tempfile.TemporaryDirectory() as td:
@@ -222,6 +291,9 @@ class WindowsPackagerTests(unittest.TestCase):
             (service_bin / "stop.ps1").write_text("exit 0\n", encoding="utf-8")
             bundled_vcredist = root / "vcredist_x64.exe"
             bundled_vcredist.write_bytes(b"fake vcredist")
+            stage = root / "original-stage"
+            (stage / "buckyos").mkdir(parents=True)
+            (stage / "buckyos/.install-buckyos.json").write_text('{"vc_redist_min_version":"14.50.12345.1"}')
             out_path = root / "installer.nsi"
 
             winpkg.generate_nsis_script(
@@ -243,15 +315,30 @@ class WindowsPackagerTests(unittest.TestCase):
                 payload_dir=payload,
                 out_path=out_path,
                 bundled_vcredist=bundled_vcredist,
+                app_publish_dir=stage,
             )
 
             script = out_path.read_text(encoding="utf-8-sig")
             self.assertIn("SetCompressor lzma", script)
             self.assertNotIn("SetCompressor /SOLID", script)
             self.assertIn('/install /quiet /norestart', script)
+            self.assertIn('/repair /quiet /norestart', script)
+            self.assertIn('StrCpy $VCRedistArgs "$VCRedistArgs -Service 14.50.12345.1"', script)
+            self.assertIn('StrCpy $VCRedistArgs "$VCRedistArgs -Bundled"', script)
+            self.assertIn(r'$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe', script)
+            self.assertIn('File /oname=vc_runtime.ps1', script)
+            precheck = script.split('Section "-CheckVCRedist"', 1)[1].split("SectionEnd", 1)[0]
+            self.assertLess(precheck.index('File /oname=vcredist_x64.exe'), precheck.index('Call IsVCRedistInstalled'))
+            self.assertLess(script.index('Call InstallBundledVCRedist'), script.index('offline_update.ps1" -Root'))
             self.assertIn('StrCmp $VCRedistInstallCode 1641 vcredist_install_reboot', script)
             self.assertIn('StrCmp $VCRedistInstallCode 3010 vcredist_install_reboot', script)
-            self.assertIn('Call InstallBundledVCRedist', script)
+            install = script.split("Function InstallBundledVCRedist\n", 1)[1].split("FunctionEnd", 1)[0]
+            self.assertLess(install.index("SetRebootFlag true"), install.index("Call IsVCRedistInstalled"))
+            failure = script.split("Call InstallBundledVCRedist", 1)[1].split("File /oname=node_updater.exe", 1)[0]
+            self.assertIn('${If} $VCRedistCheckCode != "0"', failure)
+            self.assertIn('Restart Windows and run BuckyOS Setup again', failure)
+            self.assertIn('SetErrorLevel 30\n      Abort', failure)
+            self.assertNotIn('SetErrorLevel 3010', failure)
             self.assertNotIn('Install or repair it now?', script)
             self.assertNotIn('Please re-run setup.', script)
             self.assertIn("File /oname=node_updater.exe", script)
@@ -284,7 +371,6 @@ class WindowsPackagerTests(unittest.TestCase):
                 payload = root / "payload"
                 (payload / "buckyos" / "etc").mkdir(parents=True)
                 if profile is not None:
-                    import json
                     (payload / "buckyos" / "etc" / "product.json").write_text(json.dumps(profile), encoding="utf-8")
                 out_path = root / "installer.nsi"
                 winpkg.generate_nsis_script(

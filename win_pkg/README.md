@@ -14,8 +14,9 @@
 | `DIRECTORY_CONTROLS` / `BROWSE_CALLBACKS` | 每个组件的目录选择控件 |
 | `COMPONENT_INIT` / `SERVICE_ROOT_FALLBACK` | 恢复历史安装目录，缺失时使用默认值 |
 | `COMPONENT_SECTIONS` / `PAYLOAD_INSTALL` | 组件安装段及文件释放 |
-| `SERVICE_PREREQUISITES` / `VCREDIST_CHECK_*` | 服务组件的 Docker、运行库和端口检查 |
-| `VCREDIST_FUNCTIONS` | 内置 VC++ 运行库的提取和安装 |
+| `SERVICE_PREREQUISITES` | 服务组件的 Docker 和端口检查 |
+| `VCREDIST_PRECHECK` / `VCREDIST_REQUIREMENTS` / `VCREDIST_CHECK_*` | 汇总已选组件的运行库要求，在安装首个组件前统一检查 |
+| `VCREDIST_EXTRACT` / `VCREDIST_FUNCTIONS` | 内置 VC++ 运行库的提取、安装和修复 |
 | `SERVICE_INSTALL` / `BUNDLE_INSTALL` | 环境变量、服务脚本、快捷方式 |
 | `HOOK` | 安装前后及卸载前 hook 调用和错误处理 |
 | `UNINSTALL_COMPONENTS` / `SERVICE_UNINSTALL` | 组件卸载及数据删除确认 |
@@ -23,6 +24,26 @@
 修改固定安装行为时直接修改模板中的 NSIS 代码，保留原生的反斜杠、引号、
 `$变量`、`${宏}` 和 `$\r$\n`，不需要再做 Python 字符串转义。
 修改组件选择、路径计算或附件发现条件时修改 Python。
+
+## Windows VC++ 运行库
+
+打包器从发布目录下 `buckyos/.install-buckyos.json`、`buckyos/.install-cyfs-gateway.json`
+和 `BuckyOSApp/.install-buckyosapp.json` 读取可选的 `vc_redist_min_version`。
+安装器只比较已选组件，按四段数字取最大值。服务组件包含网关。每个缺少该字段的旧组件
+都使用 `scripts/vc_runtime.ps1` 里的兼容基线参与比较。
+该脚本的 `SHARED VC RUNTIME` 块与在线安装器共用，由制包仓库的
+`bin/sync_desktop_installers.py` 同步。
+
+发布制包时，可调用 `scripts/vc_runtime.ps1 -CheckBundle <路径>` 验证内置包。
+通过 `-Service`、`-Gateway`、`-App` 传入各自的四段版本或 `legacy`。
+该模式只读运行库安装包的版本资源，版本不足时返回 30。
+
+选中 BuckyOS App 或服务时，安装器会在停止旧程序、覆盖文件和运行 Node Updater 前
+按目标架构（x64 或 ARM64）统一检查一次运行库版本和系统 DLL。
+满足要求时跳过安装。需要升级时使用内置的 `win_pkg/vcredist_x64.exe`，
+同版缺 DLL 时执行修复。内置包版本不够或低于需修复的版本时提示手动处理。
+运行库安装完成后复检。即使运行库安装器返回 1641 或 3010，复检失败也会停止安装
+并返回 30，此时按提示重启 Windows 后重新运行 BuckyOS 安装器。
 
 ## 模板格式
 
@@ -49,4 +70,5 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*win*.p
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_nsis_templates.py' -v
 ```
 
-这些测试验证生成结果、模板替换和错误提示；实际安装界面与系统集成仍需在 Windows 验证。
+这些测试验证生成结果、模板替换和错误提示。若 PATH 中有 PowerShell，还会用
+模拟的注册表和文件检查验证运行库选择逻辑。实际安装界面与系统集成仍需在 Windows 验证。
